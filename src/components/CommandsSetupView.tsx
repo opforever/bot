@@ -1,0 +1,217 @@
+import { useState } from 'react';
+import { Check, Copy, Link2, ShieldCheck } from 'lucide-react';
+import type { BotRuntimeStatus } from '../bot/types';
+import { buildDiscordInviteUrl } from '../utils/formatters';
+
+interface CommandsSetupViewProps {
+  runtime: BotRuntimeStatus;
+}
+
+const SLASH_COMMAND_LIST = [
+  {
+    cmd: '/setup [confessions_channel] [audit_log_channel]',
+    access: 'Admins',
+    desc: 'Automatically creates or links #confessions and private staff-only #mod-audit-logs in your server.',
+  },
+  {
+    cmd: '/confess [message] [channel] [image]',
+    access: 'All Members',
+    desc: 'Posts an anonymous numbered confession embed to the chosen channel while logging the real author ID & metadata to staff.',
+  },
+  {
+    cmd: '/reply [confession_id] [message]',
+    access: 'All Members',
+    desc: 'Creates or replies inside a dedicated Discord thread attached to that confession. Author identity is hidden publicly and logged for admins.',
+  },
+  {
+    cmd: '/poll [question] [option1..4]',
+    access: 'All Members',
+    desc: 'Creates an interactive anonymous community poll with live percentage bars and vote tracking.',
+  },
+  {
+    cmd: '/report [confession_id] [reason]',
+    access: 'All Members',
+    desc: 'Files a moderation report against a confession and surfaces the author identity to server staff.',
+  },
+  {
+    cmd: '/checklogs',
+    access: 'All Members',
+    desc: 'Displays an ephemeral transparency notice confirming whether admin author audit logging is active.',
+  },
+  {
+    cmd: '/audit [confession_id]',
+    access: 'Admins / Mods',
+    desc: 'Ephemerally reveals the full unmasked Discord username, numeric User ID, account age, and join date for a confession.',
+  },
+  {
+    cmd: '/confessban [member] [reason]',
+    access: 'Admins / Mods',
+    desc: 'Blocks an abusive member from using /confess or /reply while keeping them in the server.',
+  },
+  {
+    cmd: '/confessunban [member]',
+    access: 'Admins / Mods',
+    desc: 'Restores confession and reply privileges for a previously banned member.',
+  },
+  {
+    cmd: '/remove_member [confession_id] [reason]',
+    access: 'Admins',
+    desc: 'Immediately kicks/removes the author of an inappropriate confession from the Discord server and bans future posts.',
+  },
+  {
+    cmd: '/config [review | appearance | set_number]',
+    access: 'Admins',
+    desc: 'Toggles Review Mode, configures embed colors, or sets the next starting confession number (e.g. #1232).',
+  },
+];
+
+export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
+  const [clientId, setClientId] = useState(runtime.clientId || '');
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const effectiveClientId = clientId || runtime.clientId || '';
+  const inviteUrl = buildDiscordInviteUrl(effectiveClientId);
+
+  const handleCopyInvite = async () => {
+    if (!inviteUrl) return;
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 1800);
+    } catch {
+      setCopiedUrl(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 max-w-5xl">
+      {/* Connection & Deployment Overview */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-7 space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-indigo-700">
+            <ShieldCheck className="h-4 w-4" />
+            <span>
+              {runtime.discordConnected
+                ? `Live Discord Bot Connected (${runtime.botTag}) · ${runtime.guildCount} ${runtime.guildCount === 1 ? 'server' : 'servers'}`
+                : 'Bot Engine Ready (Simulator + API Active)'}
+            </span>
+          </div>
+          <h2 className="text-lg font-bold text-slate-900">
+            {runtime.discordConnected
+              ? 'Bot Online — Invite to Your Discord Server'
+              : 'Connect to Your Live Discord Server'}
+          </h2>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            {runtime.discordConnected ? (
+              <>
+                <span className="font-semibold text-slate-900">{runtime.botTag}</span> is connected and
+                has registered all {runtime.commandsRegistered} slash commands. Use the invite link on the
+                right to add the bot to your Discord server, then run{' '}
+                <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">/setup</span> in
+                your server.
+              </>
+            ) : (
+              <>
+                The Node.js <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">discord.js</span>{' '}
+                bot runtime is built directly into this server. Add{' '}
+                <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">DISCORD_BOT_TOKEN</span>{' '}
+                and{' '}
+                <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">DISCORD_CLIENT_ID</span>{' '}
+                to your environment secrets to register all {runtime.commandsRegistered} slash commands and connect live guilds.
+              </>
+            )}
+          </p>
+        </div>
+
+        <div className="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
+          <div className="text-xs font-semibold text-slate-800">
+            Bot Invite Link Generator (Kick & Moderate Permissions Included)
+          </div>
+          <div>
+            <label htmlFor="invite-client-id" className="sr-only">
+              Discord Application Client ID
+            </label>
+            <input
+              id="invite-client-id"
+              type="text"
+              value={effectiveClientId}
+              onChange={(e) => setClientId(e.target.value)}
+              placeholder="Paste Discord Application Client ID..."
+              className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+          {inviteUrl ? (
+            <div className="space-y-2">
+              <div className="p-2.5 bg-white border border-slate-200 rounded-lg text-[11px] font-mono text-slate-600 break-all">
+                {inviteUrl}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={inviteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg"
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  Add Bot to Server
+                </a>
+                <button
+                  type="button"
+                  onClick={handleCopyInvite}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                >
+                  {copiedUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedUrl ? 'Copied' : 'Copy Invite URL'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 text-xs text-slate-500">
+              <Link2 className="h-3.5 w-3.5" />
+              <span>Enter your Application Client ID to build the OAuth2 invite link.</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Feature Parity Matrix (Free Forever) */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200">
+          <h3 className="text-sm font-bold text-slate-900">
+            Slash Command Reference (All Features Free)
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Complete parity with confessions.bot plus unrestricted admin author visibility and server removal tools.
+          </p>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                <th className="py-3 px-4">Command</th>
+                <th className="py-3 px-4">Access</th>
+                <th className="py-3 px-4">Behavior</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 text-sm">
+              {SLASH_COMMAND_LIST.map((item) => (
+                <tr key={item.cmd} className="hover:bg-slate-50/70">
+                  <td className="py-3 px-4 font-mono text-xs font-semibold text-indigo-700 sm:whitespace-nowrap break-words">
+                    {item.cmd}
+                  </td>
+                  <td className="py-3 px-4 text-xs font-medium text-slate-700 sm:whitespace-nowrap">
+                    {item.access}
+                  </td>
+                  <td className="py-3 px-4 text-xs text-slate-600 leading-relaxed">
+                    {item.desc}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

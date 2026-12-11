@@ -1,0 +1,397 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Menu, MessageSquarePlus, ShieldCheck } from 'lucide-react';
+import { botApi } from './api/client';
+import type { BotRuntimeStatus, BotSettings, BotState } from './bot/types';
+import { AuditFeedView } from './components/AuditFeedView';
+import { CommandsSetupView } from './components/CommandsSetupView';
+import { LandingView } from './components/LandingView';
+import { ReportsBansView } from './components/ReportsBansView';
+import { ReviewQueueView } from './components/ReviewQueueView';
+import { SettingsView } from './components/SettingsView';
+import { Sidebar, type NavTab } from './components/Sidebar';
+import { SimulatorView } from './components/SimulatorView';
+
+const TAB_TITLES: Record<NavTab, { title: string; subtitle: string }> = {
+  audit: {
+    title: 'Admin Audit Feed',
+    subtitle: 'Full unmasked author identity and moderation trail for every confession.',
+  },
+  review: {
+    title: 'Review Queue',
+    subtitle: 'Approve, reject, ban, or remove authors before submissions go public.',
+  },
+  simulator: {
+    title: 'Live Discord Simulator',
+    subtitle: 'Test slash commands, anonymous threads, polls, and staff audit logging.',
+  },
+  reports: {
+    title: 'Reports & Bans',
+    subtitle: 'Resolve /report tickets and manage server member bans or removals.',
+  },
+  settings: {
+    title: 'Server Settings',
+    subtitle: 'Configure channels, review mode, word filters, and custom embeds free.',
+  },
+  setup: {
+    title: 'Commands & Setup',
+    subtitle: 'Slash command documentation, bot permissions, and Discord invite generator.',
+  },
+};
+
+function getInitialViewMode(): 'landing' | 'workspace' {
+  if (typeof window === 'undefined') return 'landing';
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('autostart') === '1' || params.get('view') === 'admin') {
+    return 'workspace';
+  }
+  return 'landing';
+}
+
+export default function App() {
+  const [viewMode, setViewMode] = useState<'landing' | 'workspace'>(getInitialViewMode);
+  const [activeTab, setActiveTab] = useState<NavTab>('audit');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [state, setState] = useState<BotState | null>(null);
+  const [runtime, setRuntime] = useState<BotRuntimeStatus>({
+    discordConnected: false,
+    botTag: null,
+    clientId: null,
+    guildCount: 0,
+    commandsRegistered: 12,
+    lastSyncAt: null,
+    mode: 'simulator_and_api',
+  });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 3200);
+  }, []);
+
+  const loadState = useCallback(async () => {
+    try {
+      const res = await botApi.getState();
+      setState(res.state);
+      setRuntime(res.runtime);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load bot state');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadState();
+  }, [loadState]);
+
+  const adminId =
+    state?.members.find((m) => m.role === 'admin')?.id || '104829103847120896';
+
+  const pendingCount = state
+    ? state.confessions.filter((c) => c.status === 'pending').length
+    : 0;
+  const openReportsCount = state
+    ? state.reports.filter((r) => r.status === 'open').length
+    : 0;
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#0B0E14] flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-[#131722] border border-slate-800 rounded-xl p-6 space-y-3">
+          <div className="h-5 w-40 bg-slate-800 rounded animate-pulse" />
+          <div className="h-4 w-full bg-slate-800/70 rounded animate-pulse" />
+          <div className="h-4 w-3/4 bg-slate-800/70 rounded animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !state) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+          <h1 className="text-base font-bold text-slate-900">Unable to connect to bot server</h1>
+          <p className="text-sm text-slate-600">{error || 'No state returned.'}</p>
+          <button
+            type="button"
+            onClick={loadState}
+            className="px-4 py-2 text-xs font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700"
+          >
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (viewMode === 'landing') {
+    return (
+      <LandingView
+        runtime={runtime}
+        onOpenAdminConsole={() => {
+          setActiveTab('audit');
+          setViewMode('workspace');
+        }}
+        onOpenSimulator={() => {
+          setActiveTab('simulator');
+          setViewMode('workspace');
+        }}
+        onOpenSetup={() => {
+          setActiveTab('setup');
+          setViewMode('workspace');
+        }}
+      />
+    );
+  }
+
+  const headerInfo = TAB_TITLES[activeTab];
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        onReturnHome={() => setViewMode('landing')}
+        guildName={state.settings.guildName}
+        pendingCount={pendingCount}
+        openReportsCount={openReportsCount}
+        runtime={runtime}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Workspace Header */}
+        <header className="h-16 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="lg:hidden p-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 truncate">
+                <span className="hidden sm:inline">{state.settings.guildName}</span>
+                <span className="hidden sm:inline text-slate-400" aria-hidden="true">
+                  /
+                </span>
+                <span className="text-indigo-700 truncate">{headerInfo.title}</span>
+              </div>
+              <p className="hidden sm:block text-xs text-slate-500 truncate">
+                {headerInfo.subtitle}
+              </p>
+            </div>
+          </div>
+
+          <div className="shrink-0">
+            {activeTab === 'simulator' ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab('audit')}
+                className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Open Admin Audit</span>
+                <span className="sm:hidden">Audit</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveTab('simulator')}
+                className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Test /confess Simulator</span>
+                <span className="sm:hidden">Simulator</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Main Content Viewport */}
+        <main className="flex-1 p-4 lg:p-8 max-w-[1440px] w-full mx-auto">
+          {toast && (
+            <div
+              role="status"
+              className="mb-5 px-4 py-2.5 bg-slate-900 text-white text-xs font-medium rounded-lg flex items-center justify-between"
+            >
+              <span>{toast}</span>
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                className="text-slate-300 hover:text-white text-xs ml-4"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {activeTab === 'audit' && (
+            <AuditFeedView
+              state={state}
+              adminId={adminId}
+              onApprove={async (id) => {
+                const res = await botApi.reviewConfession(id, { decision: 'approve', adminId });
+                setState(res.state);
+                showToast('Confession approved and published.');
+              }}
+              onDelete={async (id, reason) => {
+                const res = await botApi.deleteConfession(id, adminId, reason);
+                setState(res.state);
+                showToast('Confession deleted.');
+              }}
+              onBanAuthor={async (memberId, reason) => {
+                const res = await botApi.banMember(memberId, adminId, reason);
+                setState(res.state);
+                showToast('Member banned from submitting confessions.');
+              }}
+              onRemoveMember={async (memberId, reason) => {
+                const res = await botApi.removeMember(memberId, adminId, reason);
+                setState(res.state);
+                showToast(res.discordNotice || 'Member removed from server.');
+              }}
+              onOpenSimulator={() => setActiveTab('simulator')}
+            />
+          )}
+
+          {activeTab === 'review' && (
+            <ReviewQueueView
+              state={state}
+              onReview={async (id, decision, note) => {
+                const res = await botApi.reviewConfession(id, { decision, adminId, note });
+                setState(res.state);
+                showToast(res.discordNotice || `Review action "${decision}" applied.`);
+              }}
+              onToggleReviewMode={async (enabled) => {
+                const res = await botApi.updateSettings({ reviewMode: enabled }, adminId);
+                setState(res.state);
+                showToast(`Review Mode ${enabled ? 'enabled' : 'disabled'}.`);
+              }}
+              onOpenSimulator={() => setActiveTab('simulator')}
+            />
+          )}
+
+          {activeTab === 'simulator' && (
+            <SimulatorView
+              state={state}
+              onSubmitConfession={async (payload) => {
+                try {
+                  const res = await botApi.submitConfession(payload);
+                  setState(res.state);
+                  return { ok: true };
+                } catch (err) {
+                  await loadState();
+                  return {
+                    ok: false,
+                    error: err instanceof Error ? err.message : 'Submission failed',
+                  };
+                }
+              }}
+              onSubmitReply={async (confessionId, authorId, content, options) => {
+                try {
+                  const res = await botApi.submitReply(confessionId, authorId, content, options);
+                  setState(res.state);
+                  return { ok: true };
+                } catch (err) {
+                  return {
+                    ok: false,
+                    error: err instanceof Error ? err.message : 'Reply failed',
+                  };
+                }
+              }}
+              onCreatePoll={async (payload) => {
+                try {
+                  const res = await botApi.createPoll(payload);
+                  setState(res.state);
+                  return { ok: true };
+                } catch (err) {
+                  return {
+                    ok: false,
+                    error: err instanceof Error ? err.message : 'Poll creation failed',
+                  };
+                }
+              }}
+              onVotePoll={async (pollId, userId, optionId) => {
+                const res = await botApi.votePoll(pollId, userId, optionId);
+                setState(res.state);
+              }}
+              onFileReport={async (confessionId, reporterId, reason) => {
+                try {
+                  const res = await botApi.fileReport(confessionId, reporterId, reason);
+                  setState(res.state);
+                  return { ok: true };
+                } catch (err) {
+                  return {
+                    ok: false,
+                    error: err instanceof Error ? err.message : 'Report failed',
+                  };
+                }
+              }}
+              onSwitchToAudit={() => setActiveTab('audit')}
+            />
+          )}
+
+          {activeTab === 'reports' && (
+            <ReportsBansView
+              state={state}
+              onResolveReport={async (reportId, action) => {
+                const res = await botApi.resolveReport(reportId, action, adminId);
+                setState(res.state);
+                showToast('Report updated.');
+              }}
+              onBanMember={async (memberId, reason) => {
+                const res = await botApi.banMember(memberId, adminId, reason);
+                setState(res.state);
+                showToast('Member banned from confessions.');
+              }}
+              onUnbanMember={async (memberId) => {
+                const res = await botApi.unbanMember(memberId, adminId);
+                setState(res.state);
+                showToast('Member confession permissions restored.');
+              }}
+              onRemoveMember={async (memberId, reason) => {
+                const res = await botApi.removeMember(memberId, adminId, reason);
+                setState(res.state);
+                showToast(res.discordNotice || 'Member removed from server.');
+              }}
+              onRestoreMember={async (memberId) => {
+                const res = await botApi.restoreMember(memberId, adminId);
+                setState(res.state);
+                showToast('Member restored in server directory.');
+              }}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              state={state}
+              onSaveSettings={async (
+                partial: Partial<BotSettings>,
+                nextConfessionNumber?: number,
+              ) => {
+                const res = await botApi.updateSettings(partial, adminId, nextConfessionNumber);
+                setState(res.state);
+                showToast('Server settings saved.');
+              }}
+              onResetDemo={async () => {
+                const res = await botApi.resetDemo();
+                setState(res.state);
+                showToast('Demo seed data restored.');
+              }}
+            />
+          )}
+
+          {activeTab === 'setup' && <CommandsSetupView runtime={runtime} />}
+        </main>
+      </div>
+    </div>
+  );
+}

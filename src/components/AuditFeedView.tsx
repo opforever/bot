@@ -1,0 +1,668 @@
+import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Download,
+  Eye,
+  Search,
+  Trash2,
+  UserX,
+  X,
+} from 'lucide-react';
+import type { BotState, Confession, GuildMember } from '../bot/types';
+import { buildAuditCsv, formatAccountAgeDays, formatShortTimestamp } from '../utils/formatters';
+import { Avatar } from './Avatar';
+
+interface AuditFeedViewProps {
+  state: BotState;
+  adminId: string;
+  onApprove: (confessionId: string) => Promise<void>;
+  onDelete: (confessionId: string, reason?: string) => Promise<void>;
+  onBanAuthor: (memberId: string, reason: string) => Promise<void>;
+  onRemoveMember: (memberId: string, reason: string) => Promise<void>;
+  onOpenSimulator: () => void;
+}
+
+type StatusFilter = 'all' | 'published' | 'pending' | 'flagged' | 'deleted';
+
+export function AuditFeedView({
+  state,
+  onApprove,
+  onDelete,
+  onBanAuthor,
+  onRemoveMember,
+  onOpenSimulator,
+}: AuditFeedViewProps) {
+  const [auditTab, setAuditTab] = useState<'confessions' | 'activity'>('confessions');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [channelFilter, setChannelFilter] = useState<string>('all');
+  const [selectedConfession, setSelectedConfession] = useState<Confession | null>(null);
+  const [confirmRemoveTarget, setConfirmRemoveTarget] = useState<{
+    memberId: string;
+    username: string;
+    confessionNumber?: number;
+  } | null>(null);
+  const [removeReason, setRemoveReason] = useState('Posted inappropriate confession violating server rules');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const memberMap = useMemo(() => {
+    const map = new Map<string, GuildMember>();
+    for (const m of state.members) map.set(m.id, m);
+    return map;
+  }, [state.members]);
+
+  const filteredConfessions = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return state.confessions.filter((c) => {
+      if (channelFilter !== 'all' && c.channelId !== channelFilter) return false;
+      if (statusFilter === 'flagged') {
+        if (c.flaggedKeywords.length === 0) return false;
+      } else if (statusFilter !== 'all' && c.status !== statusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        c.content.toLowerCase().includes(q) ||
+        c.authorUsername.toLowerCase().includes(q) ||
+        c.authorDisplayName.toLowerCase().includes(q) ||
+        c.authorId.toLowerCase().includes(q) ||
+        `#${c.number}`.includes(q)
+      );
+    });
+  }, [state.confessions, search, statusFilter, channelFilter]);
+
+  const stats = useMemo(() => {
+    const total = state.confessions.length;
+    const pending = state.confessions.filter((c) => c.status === 'pending').length;
+    const openReports = state.reports.filter((r) => r.status === 'open').length;
+    const restricted = state.members.filter((m) => m.confessionBanned || m.removedFromServer).length;
+    return { total, pending, openReports, restricted };
+  }, [state]);
+
+  const handleCopyId = async (id: string) => {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1500);
+    } catch {
+      setCopiedId(null);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const csv = buildAuditCsv(filteredConfessions);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `veilguard-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const activeSelected = selectedConfession
+    ? state.confessions.find((c) => c.id === selectedConfession.id) || null
+    : null;
+
+  const selectedReplies = activeSelected
+    ? state.replies.filter((r) => r.confessionId === activeSelected.id)
+    : [];
+
+  return (
+    <div className="space-y-6">
+      {/* 4-Column KPI Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs font-medium text-slate-500">Total Confessions</p>
+          <p className="mt-1.5 text-2xl font-display font-bold text-slate-900 font-mono tabular-nums">
+            {stats.total}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">100% author-logged for admins</p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs font-medium text-slate-500">Pending Review</p>
+          <p className="mt-1.5 text-2xl font-display font-bold text-amber-700 font-mono tabular-nums">
+            {stats.pending}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Review mode {state.settings.reviewMode ? 'enabled' : 'optional'}
+          </p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs font-medium text-slate-500">Open Reports</p>
+          <p className="mt-1.5 text-2xl font-display font-bold text-slate-900 font-mono tabular-nums">
+            {stats.openReports}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Submitted via /report command</p>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs font-medium text-slate-500">Banned or Removed</p>
+          <p className="mt-1.5 text-2xl font-display font-bold text-rose-700 font-mono tabular-nums">
+            {stats.restricted}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Restricted server members</p>
+        </div>
+      </div>
+
+      {/* Filter & Export Controls */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3 flex-1">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <label htmlFor="audit-search" className="sr-only">
+              Search confessions, usernames, or Discord IDs
+            </label>
+            <input
+              id="audit-search"
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search #number, text, @username, or User ID..."
+              className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
+            />
+          </div>
+
+          <div
+            className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto"
+            role="group"
+            aria-label="Filter confessions by status"
+          >
+            {(['all', 'published', 'pending', 'flagged', 'deleted'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setStatusFilter(tab)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 capitalize ${
+                  statusFilter === tab
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          <div>
+            <label htmlFor="channel-filter" className="sr-only">
+              Filter by channel
+            </label>
+            <select
+              id="channel-filter"
+              value={channelFilter}
+              onChange={(e) => setChannelFilter(e.target.value)}
+              className="px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="all">All Channels</option>
+              {state.settings.channels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  {ch.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleExportCsv}
+          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+        >
+          <Download className="h-3.5 w-3.5 text-slate-500" />
+          Export Audit CSV
+        </button>
+      </div>
+
+      {/* Main Unmasked Confession Audit Table / Activity Log */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              {auditTab === 'confessions'
+                ? 'Unmasked Confession Audit Stream'
+                : 'Complete Moderation Activity Log'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {auditTab === 'confessions'
+                ? 'Public Discord channels hide author details. Server administrators see complete identity records below.'
+                : 'Chronological ledger of every submission, auto-blocked attempt, ban, and server removal.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setAuditTab('confessions')}
+                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  auditTab === 'confessions'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Confessions ({filteredConfessions.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuditTab('activity')}
+                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  auditTab === 'activity'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Activity Log ({state.moderationLogs.length})
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {auditTab === 'activity' ? (
+          <div className="divide-y divide-slate-200">
+            {state.moderationLogs.map((log) => (
+              <div
+                key={log.id}
+                className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold text-slate-900">{log.summary}</div>
+                  <div className="text-slate-500 break-words">
+                    {log.details} · Actor: @{log.actorUsername}
+                  </div>
+                </div>
+                <div className="font-mono tabular-nums text-slate-500 whitespace-nowrap shrink-0">
+                  {formatShortTimestamp(log.createdAt)}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : filteredConfessions.length === 0 ? (
+          <div className="p-12 text-center space-y-3">
+            <p className="text-sm font-medium text-slate-900">No confessions match your filters</p>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              Try clearing your search filter or submit a test confession in the Live Discord Simulator.
+            </p>
+            <button
+              type="button"
+              onClick={onOpenSimulator}
+              className="inline-flex items-center px-4 py-2 text-xs font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors whitespace-nowrap"
+            >
+              Open Discord Simulator
+            </button>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200">
+            {filteredConfessions.map((conf) => {
+              const member = memberMap.get(conf.authorId);
+              const ageDays = formatAccountAgeDays(conf.authorAccountCreatedAt);
+              const isBusy = busyId === conf.id;
+
+              return (
+                <article
+                  key={conf.id}
+                  className="p-5 hover:bg-slate-50/70 transition-colors grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+                >
+                  {/* Column 1: Confession ID, Content & Metadata (7 cols) */}
+                  <div className="lg:col-span-7 space-y-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                      <span className="font-mono tabular-nums font-semibold text-slate-900">
+                        #{conf.number}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-slate-700">{conf.channelName}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        {formatShortTimestamp(conf.createdAt)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      {conf.status === 'published' && (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Published
+                        </span>
+                      )}
+                      {conf.status === 'pending' && (
+                        <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
+                          <Clock className="h-3.5 w-3.5" />
+                          Pending Review
+                        </span>
+                      )}
+                      {conf.status === 'rejected' && (
+                        <span className="inline-flex items-center gap-1 text-rose-700 font-medium">
+                          <Ban className="h-3.5 w-3.5" />
+                          Rejected
+                        </span>
+                      )}
+                      {conf.status === 'deleted' && (
+                        <span className="inline-flex items-center gap-1 text-slate-500 font-medium">
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Deleted
+                        </span>
+                      )}
+                      {conf.flaggedKeywords.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            Flagged: {conf.flaggedKeywords.join(', ')}
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <p className="text-sm text-slate-900 leading-relaxed whitespace-pre-wrap break-words">
+                      {conf.content}
+                    </p>
+
+                    {conf.imageUrl && (
+                      <div className="pt-1">
+                        <img
+                          src={conf.imageUrl}
+                          alt={`Attachment for confession #${conf.number}`}
+                          referrerPolicy="no-referrer"
+                          className="max-h-40 rounded-lg border border-slate-200 object-cover"
+                        />
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-slate-500">
+                      <span className="font-mono tabular-nums">
+                        {conf.repliesCount === 1 ? '1 reply' : `${conf.repliesCount} replies`}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>Source: {conf.source === 'discord' ? 'Discord Bot' : 'Simulator'}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedConfession(conf)}
+                        className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800 font-medium whitespace-nowrap"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Inspect Thread & Author History
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Column 2: Unmasked Author Identity (3 cols) */}
+                  <div className="lg:col-span-3 flex items-start gap-3 min-w-0">
+                    <Avatar src={conf.authorAvatarUrl} name={conf.authorDisplayName} size="md" />
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm font-semibold text-slate-900 truncate">
+                          {conf.authorDisplayName}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-600 font-mono truncate">
+                        @{conf.authorUsername}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-xs text-slate-500 font-mono tabular-nums">
+                        <span className="truncate">{conf.authorId}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyId(conf.authorId)}
+                          aria-label={`Copy Discord ID for ${conf.authorUsername}`}
+                          className="p-0.5 text-slate-400 hover:text-slate-700"
+                        >
+                          <Copy className="h-3 w-3" />
+                        </button>
+                        {copiedId === conf.authorId && (
+                          <span className="text-[11px] font-sans text-emerald-700 font-medium">
+                            Copied
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500 tabular-nums">
+                        Account {ageDays}d old
+                        {member?.removedFromServer && (
+                          <span className="text-rose-700 font-medium"> · Removed from server</span>
+                        )}
+                        {!member?.removedFromServer && member?.confessionBanned && (
+                          <span className="text-amber-700 font-medium"> · Confess-banned</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Column 3: Moderation Actions (2 cols) */}
+                  <div className="lg:col-span-2 flex flex-wrap lg:flex-col items-stretch gap-2">
+                    {conf.status === 'pending' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          setBusyId(conf.id);
+                          try {
+                            await onApprove(conf.id);
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="px-3 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                      >
+                        Approve Post
+                      </button>
+                    )}
+
+                    {conf.status !== 'deleted' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          setBusyId(conf.id);
+                          try {
+                            await onDelete(conf.id, 'Removed by admin from audit feed');
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                      >
+                        Delete Post
+                      </button>
+                    )}
+
+                    {!member?.confessionBanned && member?.role !== 'admin' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          setBusyId(conf.id);
+                          try {
+                            await onBanAuthor(
+                              conf.authorId,
+                              `Confession-banned over #${conf.number}`,
+                            );
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                        className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                      >
+                        Confess-Ban
+                      </button>
+                    )}
+
+                    {!member?.removedFromServer && member?.role !== 'admin' && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setRemoveReason(`Inappropriate confession (#${conf.number})`);
+                          setConfirmRemoveTarget({
+                            memberId: conf.authorId,
+                            username: conf.authorUsername,
+                            confessionNumber: conf.number,
+                          });
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                      >
+                        <UserX className="h-3.5 w-3.5 shrink-0" />
+                        Remove Member
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Detailed Confession & Author History Drawer Modal */}
+      {activeSelected && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="inspect-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div>
+                <h3 id="inspect-modal-title" className="text-base font-bold text-slate-900">
+                  Confession #{activeSelected.number} Audit Record
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {activeSelected.channelName} · {formatShortTimestamp(activeSelected.createdAt)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedConfession(null)}
+                aria-label="Close audit record dialog"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-6">
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-500">Submitted Message</div>
+                <p className="text-sm text-slate-900 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-4">
+                  {activeSelected.content}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-slate-200 pt-5">
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold text-slate-500">Unmasked Author</div>
+                  <div className="flex items-center gap-3 pt-1">
+                    <Avatar
+                      src={activeSelected.authorAvatarUrl}
+                      name={activeSelected.authorDisplayName}
+                      size="md"
+                    />
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900">
+                        {activeSelected.authorDisplayName}
+                      </div>
+                      <div className="text-xs font-mono text-slate-600">
+                        @{activeSelected.authorUsername}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div className="space-y-1 text-xs text-slate-600 font-mono tabular-nums">
+                  <div className="font-sans font-semibold text-slate-500">Account Metadata</div>
+                  <div>Discord ID: {activeSelected.authorId}</div>
+                  <div>Created: {activeSelected.authorAccountCreatedAt.slice(0, 10)}</div>
+                  <div>Joined Server: {activeSelected.authorJoinedAt.slice(0, 10)}</div>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-200 pt-5 space-y-3">
+                <div className="text-xs font-semibold text-slate-500">
+                  Anonymous Replies ({selectedReplies.length}) — Unmasked for Staff
+                </div>
+                {selectedReplies.length === 0 ? (
+                  <p className="text-xs text-slate-500">No anonymous replies on this confession yet.</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {selectedReplies.map((rep) => (
+                      <div
+                        key={rep.id}
+                        className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                          <span className="font-mono font-medium text-slate-800">
+                            @{rep.authorUsername} ({rep.authorId})
+                          </span>
+                          <span className="font-mono tabular-nums">
+                            {formatShortTimestamp(rep.createdAt)}
+                          </span>
+                        </div>
+                        <p className="text-sm text-slate-800">{rep.content}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Dialog for Server Removal */}
+      {confirmRemoveTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-remove-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="space-y-1">
+              <h3 id="confirm-remove-title" className="text-base font-bold text-slate-900">
+                Remove @{confirmRemoveTarget.username} from Server
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                This will revoke their confession access, reject any pending posts, and kick them from the connected Discord server.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="remove-reason-input" className="text-xs font-medium text-slate-700">
+                Audit Reason
+              </label>
+              <input
+                id="remove-reason-input"
+                type="text"
+                value={removeReason}
+                onChange={(e) => setRemoveReason(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveTarget(null)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = confirmRemoveTarget;
+                  setConfirmRemoveTarget(null);
+                  await onRemoveMember(target.memberId, removeReason);
+                }}
+                className="px-4 py-2 text-xs font-medium text-white bg-rose-600 rounded-lg hover:bg-rose-700"
+              >
+                Confirm Server Removal
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

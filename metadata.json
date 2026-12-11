@@ -1,0 +1,8 @@
+{
+  "name": "VeilGuard Confessions",
+  "description": "Free Discord confessions bot with anonymous member posting, polls, replies, review queues, and full admin author audit logs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

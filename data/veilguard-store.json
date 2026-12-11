@@ -1,0 +1,585 @@
+{
+  "nextConfessionNumber": 108,
+  "nextPollNumber": 4,
+  "settings": {
+    "guildId": "1537857640645005345",
+    "guildName": "niga backup",
+    "channels": [
+      {
+        "id": "ch-confessions",
+        "name": "#confessions",
+        "topic": "Anonymous community confessions. Moderated 24/7 by server staff.",
+        "allowImages": true,
+        "allowReplies": true
+      },
+      {
+        "id": "ch-venting",
+        "name": "#venting-safe-space",
+        "topic": "Off-chest venting & supportive anonymous replies.",
+        "allowImages": false,
+        "allowReplies": true
+      },
+      {
+        "id": "ch-feedback",
+        "name": "#server-feedback",
+        "topic": "Anonymous suggestions for server events, rules, and voice nights.",
+        "allowImages": true,
+        "allowReplies": true
+      }
+    ],
+    "modLogChannelName": "#mod-audit-logs",
+    "reviewMode": false,
+    "autoFlagKeywords": [
+      "doxx",
+      "leak",
+      "hate",
+      "raid",
+      "harass"
+    ],
+    "autoBlockKeywords": [
+      "discord.gg/scam",
+      "free-nitro-claim",
+      "slur_placeholder"
+    ],
+    "cooldownSeconds": 15,
+    "embedColor": "#5865F2",
+    "randomEmbedColors": true,
+    "footerText": "",
+    "notifyUsersOfAuditLogs": true,
+    "allowImages": true,
+    "allowReplies": true,
+    "allowPolls": true,
+    "maxConfessionLength": 1800
+  },
+  "members": [
+    {
+      "id": "104829103847120896",
+      "username": "elena_admin",
+      "displayName": "Elena Vance (Admin)",
+      "avatarUrl": "/src/assets/images/avatar_admin_mod_1797013152030.jpg",
+      "joinedAt": "2023-02-14T10:00:00.000Z",
+      "accountCreatedAt": "2019-06-11T08:15:00.000Z",
+      "role": "admin",
+      "confessionBanned": false,
+      "removedFromServer": false,
+      "warningCount": 0
+    },
+    {
+      "id": "339184720194857210",
+      "username": "maya_chen",
+      "displayName": "Maya Chen",
+      "avatarUrl": "/src/assets/images/avatar_member_one_1797013152353.jpg",
+      "joinedAt": "2024-04-20T16:30:00.000Z",
+      "accountCreatedAt": "2021-01-09T12:40:00.000Z",
+      "role": "member",
+      "confessionBanned": false,
+      "removedFromServer": false,
+      "warningCount": 0
+    },
+    {
+      "id": "482019384756102944",
+      "username": "kyle_dev",
+      "displayName": "Kyle Mercer",
+      "avatarUrl": "/src/assets/images/avatar_member_two_1797013151580.jpg",
+      "joinedAt": "2024-09-02T19:12:00.000Z",
+      "accountCreatedAt": "2020-11-22T04:05:00.000Z",
+      "role": "member",
+      "confessionBanned": false,
+      "removedFromServer": false,
+      "warningCount": 0
+    },
+    {
+      "id": "591028374651920384",
+      "username": "zoe_park",
+      "displayName": "Zoe Park",
+      "avatarUrl": "/src/assets/images/avatar_member_three_1797013151632.jpg",
+      "joinedAt": "2025-01-11T14:05:00.000Z",
+      "accountCreatedAt": "2022-03-17T21:50:00.000Z",
+      "role": "moderator",
+      "confessionBanned": false,
+      "removedFromServer": false,
+      "warningCount": 0
+    },
+    {
+      "id": "774920183746501928",
+      "username": "vex_throwaway",
+      "displayName": "Vex Throwaway",
+      "avatarUrl": "/src/assets/images/bot_emblem_1797013150888.jpg",
+      "joinedAt": "2026-11-28T03:45:00.000Z",
+      "accountCreatedAt": "2026-11-20T01:10:00.000Z",
+      "role": "member",
+      "confessionBanned": false,
+      "removedFromServer": false,
+      "warningCount": 2
+    }
+  ],
+  "confessions": [
+    {
+      "id": "conf-107",
+      "number": 107,
+      "guildId": "1537857640645005345",
+      "channelId": "ch-confessions",
+      "channelName": "#confessions",
+      "content": "Testing custom red embed from modal",
+      "authorId": "339184720194857210",
+      "authorUsername": "maya_chen",
+      "authorDisplayName": "Maya Chen",
+      "authorAvatarUrl": "/src/assets/images/avatar_member_one_1797013152353.jpg",
+      "authorAccountCreatedAt": "2021-01-09T12:40:00.000Z",
+      "authorJoinedAt": "2024-04-20T16:30:00.000Z",
+      "status": "published",
+      "flaggedKeywords": [],
+      "createdAt": "2026-12-11T18:56:39.925Z",
+      "publishedAt": "2026-12-11T18:56:39.925Z",
+      "embedColor": "#EF4444",
+      "repliesCount": 1,
+      "source": "simulator"
+    },
+    {
+      "id": "conf-106",
+      "number": 106,
+      "guildId": "982410442190233600",
+      "channelId": "ch-confessions",
+      "channelName": "#confessions",
+      "content": "Someone in voice chat keeps trying to leak private screenshots from the off-topic channel. Can admins check who has been doing that before things escalate?",
+      "authorId": "774920183746501928",
+      "authorUsername": "vex_throwaway",
+      "authorDisplayName": "Vex Throwaway",
+      "authorAvatarUrl": "/src/assets/images/bot_emblem_1797013150888.jpg",
+      "authorAccountCreatedAt": "2026-11-20T01:10:00.000Z",
+      "authorJoinedAt": "2026-11-28T03:45:00.000Z",
+      "status": "pending",
+      "flaggedKeywords": [
+        "leak"
+      ],
+      "createdAt": "2026-12-11T10:12:00.000Z",
+      "embedColor": "#E91E63",
+      "repliesCount": 0,
+      "source": "discord"
+    },
+    {
+      "id": "conf-105",
+      "number": 105,
+      "guildId": "982410442190233600",
+      "channelId": "ch-confessions",
+      "channelName": "#confessions",
+      "content": "Honestly I think half the new joins are only here to raid other study servers and harass folks in DMs. Watch out for throwaway accounts created last week.",
+      "authorId": "774920183746501928",
+      "authorUsername": "vex_throwaway",
+      "authorDisplayName": "Vex Throwaway",
+      "authorAvatarUrl": "/src/assets/images/bot_emblem_1797013150888.jpg",
+      "authorAccountCreatedAt": "2026-11-20T01:10:00.000Z",
+      "authorJoinedAt": "2026-11-28T03:45:00.000Z",
+      "status": "published",
+      "flaggedKeywords": [
+        "raid",
+        "harass"
+      ],
+      "createdAt": "2026-12-11T09:44:00.000Z",
+      "publishedAt": "2026-12-11T09:44:00.000Z",
+      "embedColor": "#EAB308",
+      "repliesCount": 1,
+      "discordMessageId": "1316482910442012711",
+      "source": "discord"
+    },
+    {
+      "id": "conf-104",
+      "number": 104,
+      "guildId": "982410442190233600",
+      "channelId": "ch-feedback",
+      "channelName": "#server-feedback",
+      "content": "The Sunday Pomodoro coworking rooms helped me finish my thesis draft two weeks early. Please keep the lo-fi bot low volume so we can hear the timer chime!",
+      "authorId": "339184720194857210",
+      "authorUsername": "maya_chen",
+      "authorDisplayName": "Maya Chen",
+      "authorAvatarUrl": "/src/assets/images/avatar_member_one_1797013152353.jpg",
+      "authorAccountCreatedAt": "2021-01-09T12:40:00.000Z",
+      "authorJoinedAt": "2024-04-20T16:30:00.000Z",
+      "status": "published",
+      "flaggedKeywords": [],
+      "createdAt": "2026-12-11T08:50:00.000Z",
+      "publishedAt": "2026-12-11T08:50:00.000Z",
+      "embedColor": "#65A30D",
+      "repliesCount": 1,
+      "discordMessageId": "1316475029182004221",
+      "source": "discord"
+    },
+    {
+      "id": "conf-103",
+      "number": 103,
+      "guildId": "982410442190233600",
+      "channelId": "ch-venting",
+      "channelName": "#venting-safe-space",
+      "content": "I bombed my technical interview today because I blanked on binary tree traversal even though I practiced it ten times yesterday.",
+      "authorId": "482019384756102944",
+      "authorUsername": "kyle_dev",
+      "authorDisplayName": "Kyle Mercer",
+      "authorAvatarUrl": "/src/assets/images/avatar_member_two_1797013151580.jpg",
+      "authorAccountCreatedAt": "2020-11-22T04:05:00.000Z",
+      "authorJoinedAt": "2024-09-02T19:12:00.000Z",
+      "status": "published",
+      "flaggedKeywords": [],
+      "createdAt": "2026-12-11T07:18:00.000Z",
+      "publishedAt": "2026-12-11T07:18:00.000Z",
+      "embedColor": "#7C3AED",
+      "repliesCount": 1,
+      "discordMessageId": "1316461102938471002",
+      "source": "discord"
+    },
+    {
+      "id": "conf-102",
+      "number": 102,
+      "guildId": "982410442190233600",
+      "channelId": "ch-confessions",
+      "channelName": "#confessions",
+      "content": "I secretly join muted voice calls just to feel less lonely while working late shifts.",
+      "authorId": "591028374651920384",
+      "authorUsername": "zoe_park",
+      "authorDisplayName": "Zoe Park",
+      "authorAvatarUrl": "/src/assets/images/avatar_member_three_1797013151632.jpg",
+      "authorAccountCreatedAt": "2022-03-17T21:50:00.000Z",
+      "authorJoinedAt": "2025-01-11T14:05:00.000Z",
+      "status": "published",
+      "flaggedKeywords": [],
+      "createdAt": "2026-12-10T22:15:00.000Z",
+      "publishedAt": "2026-12-10T22:15:00.000Z",
+      "embedColor": "#2563EB",
+      "repliesCount": 0,
+      "discordMessageId": "1316399120481002912",
+      "source": "discord"
+    },
+    {
+      "id": "conf-101",
+      "number": 101,
+      "guildId": "982410442190233600",
+      "channelId": "ch-confessions",
+      "channelName": "#confessions",
+      "content": "Unpopular opinion: the weekly trivia prize should be custom server role icons instead of Nitro giveaways so people actually stick around.",
+      "authorId": "339184720194857210",
+      "authorUsername": "maya_chen",
+      "authorDisplayName": "Maya Chen",
+      "authorAvatarUrl": "/src/assets/images/avatar_member_one_1797013152353.jpg",
+      "authorAccountCreatedAt": "2021-01-09T12:40:00.000Z",
+      "authorJoinedAt": "2024-04-20T16:30:00.000Z",
+      "status": "published",
+      "flaggedKeywords": [],
+      "createdAt": "2026-12-10T18:05:00.000Z",
+      "publishedAt": "2026-12-10T18:05:00.000Z",
+      "embedColor": "#E91E63",
+      "repliesCount": 0,
+      "discordMessageId": "1316362819048120312",
+      "source": "discord"
+    }
+  ],
+  "replies": [
+    {
+      "id": "rep-mxjcogu8-ld5m2",
+      "confessionId": "conf-107",
+      "confessionNumber": 107,
+      "content": "Great catch, admins can verify this in audit logs.",
+      "embedColor": "#7C3AED",
+      "delivery": "public",
+      "authorId": "339184720194857210",
+      "authorUsername": "maya_chen",
+      "authorDisplayName": "Maya Chen",
+      "authorAvatarUrl": "/src/assets/images/avatar_member_one_1797013152353.jpg",
+      "status": "published",
+      "flaggedKeywords": [],
+      "createdAt": "2026-12-11T18:59:41.504Z",
+      "source": "simulator"
+    },
+    {
+      "id": "rep-203",
+      "confessionId": "conf-105",
+      "confessionNumber": 105,
+      "content": "Please report specific DMs via /report so mods can inspect them directly.",
+      "authorId": "591028374651920384",
+      "authorUsername": "zoe_park",
+      "authorDisplayName": "Zoe Park",
+      "authorAvatarUrl": "/src/assets/images/avatar_member_three_1797013151632.jpg",
+      "status": "published",
+      "flaggedKeywords": [],
+      "createdAt": "2026-12-11T09:50:00.000Z",
+      "source": "discord"
+    },
+    {
+      "id": "rep-202",
+      "confessionId": "conf-104",
+      "confessionNumber": 104,
+      "content": "Seconding this! Lowering lo-fi bot volume to 25% would make the bell way clearer.",
+      "authorId": "482019384756102944",
+      "authorUsername": "kyle_dev",
+      "authorDisplayName": "Kyle Mercer",
+      "authorAvatarUrl": "/src/assets/images/avatar_member_two_1797013151580.jpg",
+      "status": "published",
+      "flaggedKeywords": [],
+      "createdAt": "2026-12-11T09:02:00.000Z",
+      "source": "discord"
+    },
+    {
+      "id": "rep-201",
+      "confessionId": "conf-103",
+      "confessionNumber": 103,
+      "content": "Interview nerves happen to everyone—happy to run mock whiteboards with you this weekend.",
+      "authorId": "339184720194857210",
+      "authorUsername": "maya_chen",
+      "authorDisplayName": "Maya Chen",
+      "authorAvatarUrl": "/src/assets/images/avatar_member_one_1797013152353.jpg",
+      "status": "published",
+      "flaggedKeywords": [],
+      "createdAt": "2026-12-11T07:40:00.000Z",
+      "source": "discord"
+    }
+  ],
+  "polls": [
+    {
+      "id": "poll-3",
+      "number": 3,
+      "channelId": "ch-confessions",
+      "channelName": "#confessions",
+      "question": "Should we pin confession rules?",
+      "embedColor": "#22C55E",
+      "options": [
+        {
+          "id": "opt-3-1",
+          "label": "Yes",
+          "votes": 0
+        },
+        {
+          "id": "opt-3-2",
+          "label": "No",
+          "votes": 0
+        }
+      ],
+      "voterRecords": [],
+      "allowMultiple": false,
+      "status": "active",
+      "authorId": "339184720194857210",
+      "authorUsername": "maya_chen",
+      "createdAt": "2026-12-11T19:00:02.402Z",
+      "source": "simulator"
+    },
+    {
+      "id": "poll-1",
+      "number": 1,
+      "channelId": "ch-feedback",
+      "channelName": "#server-feedback",
+      "question": "Should weekend study voice nights start 1 hour earlier (7:00 PM)?",
+      "options": [
+        {
+          "id": "opt-1",
+          "label": "Yes, start at 7:00 PM",
+          "votes": 14
+        },
+        {
+          "id": "opt-2",
+          "label": "Keep 8:00 PM start",
+          "votes": 8
+        },
+        {
+          "id": "opt-3",
+          "label": "Alternate every week",
+          "votes": 5
+        }
+      ],
+      "voterRecords": [
+        {
+          "userId": "339184720194857210",
+          "username": "maya_chen",
+          "optionId": "opt-1",
+          "votedAt": "2026-12-11T08:12:00.000Z"
+        },
+        {
+          "userId": "482019384756102944",
+          "username": "kyle_dev",
+          "optionId": "opt-2",
+          "votedAt": "2026-12-11T08:25:00.000Z"
+        }
+      ],
+      "allowMultiple": false,
+      "status": "active",
+      "authorId": "339184720194857210",
+      "authorUsername": "maya_chen",
+      "createdAt": "2026-12-11T08:00:00.000Z",
+      "source": "discord"
+    }
+  ],
+  "reports": [
+    {
+      "id": "rep-case-1",
+      "confessionId": "conf-105",
+      "confessionNumber": 105,
+      "reporterId": "339184720194857210",
+      "reporterUsername": "maya_chen",
+      "reason": "Accusatory post mentioning raids/harassment from a brand-new throwaway account.",
+      "status": "open",
+      "createdAt": "2026-12-11T09:55:00.000Z"
+    }
+  ],
+  "moderationLogs": [
+    {
+      "id": "log-mxjde96g-scmm4",
+      "action": "settings_updated",
+      "actorId": "104829103847120896",
+      "actorUsername": "elena_admin",
+      "summary": "Next confession number set to #108 by @elena_admin",
+      "details": "Confession counter changed from #1232 to #108",
+      "createdAt": "2026-12-11T19:19:44.632Z"
+    },
+    {
+      "id": "log-mxjde96g-lxzsy",
+      "action": "settings_updated",
+      "actorId": "104829103847120896",
+      "actorUsername": "elena_admin",
+      "summary": "Server configuration updated by @elena_admin",
+      "details": "Review mode: Off · Channels: 3 · Cooldown: 15s",
+      "createdAt": "2026-12-11T19:19:44.632Z"
+    },
+    {
+      "id": "log-mxjde6gq-g7zg4",
+      "action": "settings_updated",
+      "actorId": "104829103847120896",
+      "actorUsername": "elena_admin",
+      "summary": "Next confession number set to #1232 by @elena_admin",
+      "details": "Confession counter changed from #108 to #1232",
+      "createdAt": "2026-12-11T19:19:41.114Z"
+    },
+    {
+      "id": "log-mxjde6gq-xbh5w",
+      "action": "settings_updated",
+      "actorId": "104829103847120896",
+      "actorUsername": "elena_admin",
+      "summary": "Server configuration updated by @elena_admin",
+      "details": "Review mode: Off · Channels: 3 · Cooldown: 15s",
+      "createdAt": "2026-12-11T19:19:41.114Z"
+    },
+    {
+      "id": "log-mxjdcto0-yx2xc",
+      "action": "settings_updated",
+      "actorId": "system",
+      "actorUsername": "admin",
+      "summary": "Server configuration updated by @admin",
+      "details": "Review mode: Off · Channels: 3 · Cooldown: 15s",
+      "createdAt": "2026-12-11T19:18:37.872Z"
+    },
+    {
+      "id": "log-mxjd1o78-tub32",
+      "action": "settings_updated",
+      "actorId": "system",
+      "actorUsername": "admin",
+      "summary": "Server configuration updated by @admin",
+      "details": "Review mode: Off · Channels: 3 · Cooldown: 15s",
+      "createdAt": "2026-12-11T19:09:57.572Z"
+    },
+    {
+      "id": "log-mxjcowyq-2z7ht",
+      "action": "poll_created",
+      "actorId": "339184720194857210",
+      "actorUsername": "maya_chen",
+      "targetUserId": "339184720194857210",
+      "targetUsername": "maya_chen",
+      "summary": "Anonymous Poll #3 created in #confessions by @maya_chen",
+      "details": "Should we pin confession rules?",
+      "createdAt": "2026-12-11T19:00:02.402Z"
+    },
+    {
+      "id": "log-mxjcogu8-2h8ha",
+      "action": "reply_submitted",
+      "actorId": "339184720194857210",
+      "actorUsername": "maya_chen",
+      "targetUserId": "339184720194857210",
+      "targetUsername": "maya_chen",
+      "targetConfessionNumber": 107,
+      "summary": "Anonymous reply added to Confession #107 by @maya_chen",
+      "details": "\"Great catch, admins can verify this in audit logs.\"",
+      "createdAt": "2026-12-11T18:59:41.504Z"
+    },
+    {
+      "id": "log-mxjcmomj-ktwju",
+      "action": "settings_updated",
+      "actorId": "system",
+      "actorUsername": "admin",
+      "summary": "Server configuration updated by @admin",
+      "details": "Review mode: Off · Channels: 3 · Cooldown: 15s",
+      "createdAt": "2026-12-11T18:58:18.283Z"
+    },
+    {
+      "id": "log-mxjckkqd-59pzd",
+      "action": "confession_submitted",
+      "actorId": "339184720194857210",
+      "actorUsername": "maya_chen",
+      "targetUserId": "339184720194857210",
+      "targetUsername": "maya_chen",
+      "targetConfessionNumber": 107,
+      "summary": "Confession #107 published to #confessions",
+      "details": "Author @maya_chen (339184720194857210) · #confessions",
+      "createdAt": "2026-12-11T18:56:39.925Z"
+    },
+    {
+      "id": "log-mxjcjai8-wcdve",
+      "action": "settings_updated",
+      "actorId": "system",
+      "actorUsername": "admin",
+      "summary": "Server configuration updated by @admin",
+      "details": "Review mode: Off · Channels: 3 · Cooldown: 15s",
+      "createdAt": "2026-12-11T18:55:40.016Z"
+    },
+    {
+      "id": "log-mxjc98hh-t3avo",
+      "action": "settings_updated",
+      "actorId": "system",
+      "actorUsername": "admin",
+      "summary": "Server configuration updated by @admin",
+      "details": "Review mode: Off · Channels: 3 · Cooldown: 15s",
+      "createdAt": "2026-12-11T18:47:50.837Z"
+    },
+    {
+      "id": "log-104",
+      "action": "confession_submitted",
+      "actorId": "774920183746501928",
+      "actorUsername": "vex_throwaway",
+      "targetUserId": "774920183746501928",
+      "targetUsername": "vex_throwaway",
+      "targetConfessionNumber": 106,
+      "summary": "Confession #106 queued for review (flagged keyword: leak)",
+      "details": "Channel #confessions · Author ID 774920183746501928 · Account age 21 days",
+      "createdAt": "2026-12-11T10:12:00.000Z"
+    },
+    {
+      "id": "log-103",
+      "action": "report_filed",
+      "actorId": "339184720194857210",
+      "actorUsername": "maya_chen",
+      "targetUserId": "774920183746501928",
+      "targetUsername": "vex_throwaway",
+      "targetConfessionNumber": 105,
+      "summary": "Report filed against Confession #105",
+      "details": "Accusatory post mentioning raids/harassment from a brand-new throwaway account.",
+      "createdAt": "2026-12-11T09:55:00.000Z"
+    },
+    {
+      "id": "log-102",
+      "action": "confession_submitted",
+      "actorId": "774920183746501928",
+      "actorUsername": "vex_throwaway",
+      "targetUserId": "774920183746501928",
+      "targetUsername": "vex_throwaway",
+      "targetConfessionNumber": 105,
+      "summary": "Confession #105 published with flags (raid, harass)",
+      "details": "Channel #confessions · Author ID 774920183746501928",
+      "createdAt": "2026-12-11T09:44:00.000Z"
+    },
+    {
+      "id": "log-101",
+      "action": "confession_submitted",
+      "actorId": "339184720194857210",
+      "actorUsername": "maya_chen",
+      "targetUserId": "339184720194857210",
+      "targetUsername": "maya_chen",
+      "targetConfessionNumber": 104,
+      "summary": "Confession #104 published to #server-feedback",
+      "details": "Channel #server-feedback · Author ID 339184720194857210",
+      "createdAt": "2026-12-11T08:50:00.000Z"
+    }
+  ]
+}

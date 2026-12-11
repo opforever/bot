@@ -1,0 +1,192 @@
+import { useState } from 'react';
+import { AlertTriangle, Check, ShieldBan, UserX, X } from 'lucide-react';
+import type { BotState } from '../bot/types';
+import { formatAccountAgeDays, formatShortTimestamp } from '../utils/formatters';
+import { Avatar } from './Avatar';
+
+interface ReviewQueueViewProps {
+  state: BotState;
+  onReview: (
+    confessionId: string,
+    decision: 'approve' | 'reject' | 'reject_ban' | 'reject_remove',
+    note?: string,
+  ) => Promise<void>;
+  onToggleReviewMode: (enabled: boolean) => Promise<void>;
+  onOpenSimulator: () => void;
+}
+
+export function ReviewQueueView({
+  state,
+  onReview,
+  onToggleReviewMode,
+  onOpenSimulator,
+}: ReviewQueueViewProps) {
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const pendingConfessions = state.confessions.filter((c) => c.status === 'pending');
+
+  const handleAction = async (
+    id: string,
+    decision: 'approve' | 'reject' | 'reject_ban' | 'reject_remove',
+  ) => {
+    setBusyId(id);
+    try {
+      await onReview(id, decision, notes[id]);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">Pre-Post Staff Review Queue</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Submissions held for review mode or flagged by auto-moderation keywords wait here before appearing publicly.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onToggleReviewMode(!state.settings.reviewMode)}
+          className={`px-4 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+            state.settings.reviewMode
+              ? 'bg-indigo-600 text-white border-indigo-600 hover:bg-indigo-700'
+              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          {state.settings.reviewMode ? 'Review Mode: Enabled' : 'Review Mode: Off (Click to Enable)'}
+        </button>
+      </div>
+
+      {pendingConfessions.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-12 text-center space-y-3">
+          <p className="text-sm font-semibold text-slate-900">Review queue is clear</p>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            No pending confessions require approval right now. Enable Review Mode or submit a confession containing a flagged keyword in the Simulator to test approval workflows.
+          </p>
+          <button
+            type="button"
+            onClick={onOpenSimulator}
+            className="inline-flex items-center px-4 py-2 text-xs font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition-colors"
+          >
+            Test in Discord Simulator
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {pendingConfessions.map((conf) => {
+            const ageDays = formatAccountAgeDays(conf.authorAccountCreatedAt);
+            const isBusy = busyId === conf.id;
+            return (
+              <div
+                key={conf.id}
+                className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div className="flex items-center gap-3">
+                    <Avatar src={conf.authorAvatarUrl} name={conf.authorDisplayName} size="md" />
+                    <div>
+                      <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                        <span>{conf.authorDisplayName}</span>
+                        <span className="text-xs font-mono font-normal text-slate-500">
+                          @{conf.authorUsername}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono tabular-nums">
+                        ID {conf.authorId} · Account {ageDays}d old · {conf.channelName}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-mono tabular-nums font-semibold text-slate-900">
+                      Confession #{conf.number}
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="font-mono tabular-nums text-slate-500">
+                      {formatShortTimestamp(conf.createdAt)}
+                    </span>
+                  </div>
+                </div>
+
+                {conf.flaggedKeywords.length > 0 && (
+                  <div className="flex items-center gap-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      Auto-flagged keyword match: {conf.flaggedKeywords.join(', ')}
+                    </span>
+                  </div>
+                )}
+
+                <p className="text-sm text-slate-900 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-4">
+                  {conf.content}
+                </p>
+
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-1">
+                  <div className="flex-1">
+                    <label htmlFor={`note-${conf.id}`} className="sr-only">
+                      Moderator note for confession #{conf.number}
+                    </label>
+                    <input
+                      id={`note-${conf.id}`}
+                      type="text"
+                      value={notes[conf.id] || ''}
+                      onChange={(e) => setNotes((prev) => ({ ...prev, [conf.id]: e.target.value }))}
+                      placeholder="Optional moderator note or ban reason..."
+                      className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleAction(conf.id, 'approve')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Approve & Publish
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleAction(conf.id, 'reject')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Reject
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleAction(conf.id, 'reject_ban')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      <ShieldBan className="h-3.5 w-3.5" />
+                      Reject & Ban
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleAction(conf.id, 'reject_remove')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      <UserX className="h-3.5 w-3.5" />
+                      Reject & Remove Member
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
