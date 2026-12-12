@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -312,6 +313,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       stop: async () => undefined,
     };
   }
+
+  dns.setDefaultResultOrder('ipv4first');
 
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
@@ -1738,6 +1741,12 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     console.warn('[VeilGuard] Discord client warn:', msg);
   });
 
+  client.on('debug', (msg) => {
+    if (!client.isReady() || /429|close|destroy|resume|reconnect|invalid|session|heartbeat/i.test(msg)) {
+      console.log('[VeilGuard][Debug]', msg);
+    }
+  });
+
   client.rest.on('rateLimited', (info) => {
     console.warn(`[VeilGuard] Discord REST rate-limited: ${info.route} (${info.timeToReset}ms)`);
   });
@@ -1828,6 +1837,27 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     lastReconnectAttemptMs = Date.now();
     try {
       console.log(`[VeilGuard] Starting Discord login (${reason})...`);
+      try {
+        const gwRes = await fetch('https://discord.com/api/v10/gateway/bot', {
+          headers: { Authorization: `Bot ${token}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+        const retryAfter = gwRes.headers.get('retry-after');
+        const cfRay = gwRes.headers.get('cf-ray');
+        console.log(
+          `[VeilGuard] Discord /gateway/bot HTTP ${gwRes.status}` +
+            (retryAfter ? ` retry-after=${retryAfter}s` : '') +
+            (cfRay ? ` cf-ray=${cfRay}` : ''),
+        );
+        if (gwRes.status === 429) {
+          const bodySnippet = (await gwRes.text().catch(() => '')).slice(0, 200);
+          console.error('[VeilGuard] Discord/Cloudflare 429 rate limit on Render IP:', bodySnippet);
+          return;
+        }
+      } catch (preflightErr) {
+        console.warn('[VeilGuard] Gateway preflight check failed:', preflightErr);
+      }
+
       await Promise.race([
         client.login(token),
         new Promise<never>((_, reject) =>
@@ -1836,6 +1866,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       ]);
     } catch (err) {
       console.error('[VeilGuard] Discord login failed:', err);
+      await client.destroy().catch(() => undefined);
     } finally {
       loginInProgress = false;
     }
