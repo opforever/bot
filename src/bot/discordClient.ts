@@ -692,9 +692,19 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
   }
 
+  const DEFERRED_SLASH_COMMANDS = new Set(['setup', 'confess', 'reply', 'poll', 'remove_member']);
+
   async function handleSlashCommand(interaction: ChatInputCommandInteraction) {
+    if (DEFERRED_SLASH_COMMANDS.has(interaction.commandName) && !interaction.deferred && !interaction.replied) {
+      await interaction.deferReply({ ephemeral: true });
+    }
+
     const nowIso = new Date().toISOString();
     let currentState = callbacks.getState();
+    const rawJoinedAt =
+      interaction.member && 'joinedAt' in interaction.member ? interaction.member.joinedAt : null;
+    const joinedAtIso = rawJoinedAt instanceof Date ? rawJoinedAt.toISOString() : nowIso;
+
     const memberInfo = findOrRegisterMember(
       currentState,
       {
@@ -703,10 +713,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         displayName: interaction.user.displayName || interaction.user.username,
         avatarUrl: interaction.user.displayAvatarURL(),
         accountCreatedAt: interaction.user.createdAt.toISOString(),
-        joinedAt:
-          interaction.member && 'joinedAt' in interaction.member && interaction.member.joinedAt
-            ? interaction.member.joinedAt.toISOString()
-            : nowIso,
+        joinedAt: joinedAtIso,
       },
       nowIso,
     );
@@ -715,10 +722,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     switch (interaction.commandName) {
       case 'setup': {
         if (!interaction.guild) {
-          await interaction.reply({ content: 'Run `/setup` inside a Discord server.', ephemeral: true });
+          await safeRespond(interaction, { content: 'Run `/setup` inside a Discord server.', ephemeral: true });
           return;
         }
-        await interaction.deferReply({ ephemeral: true });
         try {
           const pickedConf = interaction.options.getChannel('confessions_channel') as TextChannel | null;
           const pickedAudit = interaction.options.getChannel('audit_log_channel') as TextChannel | null;
@@ -734,16 +740,30 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
           let auditChannel = pickedAudit || findTextChannel(interaction.guild, 'mod-audit-logs');
           if (!auditChannel) {
+            const overwrites = [
+              {
+                id: interaction.guild.roles.everyone.id,
+                deny: [PermissionFlagsBits.ViewChannel],
+              },
+              ...(client.user?.id
+                ? [
+                    {
+                      id: client.user.id,
+                      allow: [
+                        PermissionFlagsBits.ViewChannel,
+                        PermissionFlagsBits.SendMessages,
+                        PermissionFlagsBits.EmbedLinks,
+                        PermissionFlagsBits.ReadMessageHistory,
+                      ],
+                    },
+                  ]
+                : []),
+            ];
             auditChannel = await interaction.guild.channels.create({
               name: 'mod-audit-logs',
               type: ChannelType.GuildText,
               topic: 'Private staff confession audit trail showing unmasked authors.',
-              permissionOverwrites: [
-                {
-                  id: interaction.guild.roles.everyone.id,
-                  deny: [PermissionFlagsBits.ViewChannel],
-                },
-              ],
+              permissionOverwrites: overwrites,
             });
           }
 
@@ -775,31 +795,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           );
           callbacks.setState(res.state);
 
-          const starterRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
-            new ButtonBuilder()
-              .setCustomId('open_confess_modal')
-              .setLabel('Submit Confession Anonymously')
-              .setStyle(ButtonStyle.Primary),
-            new ButtonBuilder()
-              .setCustomId('open_poll_modal')
-              .setLabel('Create a Poll Anonymously')
-              .setStyle(ButtonStyle.Primary),
-          );
-          const starterSent = await confChannel.send({
-            embeds: [
-              new EmbedBuilder()
-                .setColor(0x5865f2)
-                .setTitle('Anonymous Confessions Active')
-                .setDescription(
-                  'Use `/confess` or click **Submit Confession Anonymously** below to share an anonymous confession or poll.',
-                ),
-            ],
-            components: [starterRow],
-          });
-          await clearPreviousButtons(confChannel, starterSent.id);
-
           await safeRespond(interaction, {
-            content: `Setup complete! Public confessions will post in <#${confChannel.id}> and unmasked author audit logs will stream to <#${auditChannel.id}>.`,
+            content: `Setup saved quietly! Public confessions will post in <#${confChannel.id}> and unmasked author audit logs will stream to <#${auditChannel.id}>.`,
             ephemeral: true,
           });
         } catch (err) {
@@ -812,7 +809,6 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
 
       case 'confess': {
-        await interaction.deferReply({ ephemeral: true });
         if (!interaction.guild) {
           await safeRespond(interaction, { content: 'Run `/confess` inside a Discord server.', ephemeral: true });
           return;
@@ -887,7 +883,6 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
 
       case 'reply': {
-        await interaction.deferReply({ ephemeral: true });
         if (!interaction.guild) {
           await safeRespond(interaction, { content: 'Run `/reply` inside a Discord server.', ephemeral: true });
           return;
@@ -970,7 +965,6 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
 
       case 'poll': {
-        await interaction.deferReply({ ephemeral: true });
         const question = interaction.options.getString('question', true);
         const customColor = interaction.options.getString('color') || undefined;
         const options = [
@@ -1145,7 +1139,6 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
 
       case 'remove_member': {
-        await interaction.deferReply({ ephemeral: true });
         const confNum = interaction.options.getInteger('confession_id', true);
         const reason = interaction.options.getString('reason') || `Removed over Confession #${confNum}`;
         const targetConf = currentState.confessions.find((c) => c.number === confNum);
@@ -1464,6 +1457,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         }
       }
       if (interaction.isModalSubmit()) {
+        if (!interaction.deferred && !interaction.replied) {
+          await interaction.deferReply({ ephemeral: true });
+        }
         const nowIso = new Date().toISOString();
         let currentState = callbacks.getState();
         currentState = findOrRegisterMember(
@@ -1472,7 +1468,6 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           nowIso,
         ).state;
         if (interaction.customId === 'submit_confess_modal' || interaction.customId.startsWith('submit_confess_modal:')) {
-          await interaction.deferReply({ ephemeral: true });
           const modalChannelId = interaction.customId.includes(':')
             ? interaction.customId.split(':')[1]
             : interaction.channelId;
@@ -1536,7 +1531,6 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           return;
         }
         if (interaction.customId === 'submit_poll_modal' || interaction.customId.startsWith('submit_poll_modal:')) {
-          await interaction.deferReply({ ephemeral: true });
           const modalChannelId = interaction.customId.includes(':')
             ? interaction.customId.split(':')[1]
             : interaction.channelId;
@@ -1610,7 +1604,6 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           return;
         }
         if (interaction.customId.startsWith('submit_reply_modal:')) {
-          await interaction.deferReply({ ephemeral: true });
           const defaultConfId = interaction.customId.split(':')[1];
           const body = interaction.fields.getTextInputValue('reply_body');
           let customColor: string | undefined;
@@ -1722,7 +1715,53 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
     } catch (err) {
       console.error('[VeilGuard] Discord interaction error:', err);
+      if (interaction.isRepliable()) {
+        await safeRespond(interaction, {
+          content: 'Something went wrong while processing that request. Please try again.',
+          ephemeral: true,
+        });
+      }
     }
+  });
+
+  let disconnectedSinceMs: number | null = Date.now();
+  let lastReconnectAttemptMs = 0;
+
+  client.on('error', (err) => {
+    console.error('[VeilGuard] Discord client error:', err);
+  });
+
+  client.on('shardError', (err, shardId) => {
+    console.error(`[VeilGuard] Discord shard ${shardId} error:`, err);
+  });
+
+  client.on('shardDisconnect', (event, shardId) => {
+    status.discordConnected = false;
+    if (disconnectedSinceMs === null) {
+      disconnectedSinceMs = Date.now();
+    }
+    console.warn(`[VeilGuard] Discord shard ${shardId} disconnected (code ${event.code}).`);
+  });
+
+  client.on('shardReconnecting', (shardId) => {
+    status.discordConnected = false;
+    if (disconnectedSinceMs === null) {
+      disconnectedSinceMs = Date.now();
+    }
+    console.log(`[VeilGuard] Discord shard ${shardId} reconnecting...`);
+  });
+
+  client.on('shardResume', () => {
+    status.discordConnected = client.isReady();
+    status.lastSyncAt = new Date().toISOString();
+    disconnectedSinceMs = null;
+  });
+
+  client.on('shardReady', () => {
+    status.discordConnected = client.isReady();
+    status.guildCount = client.guilds.cache.size;
+    status.lastSyncAt = new Date().toISOString();
+    disconnectedSinceMs = null;
   });
 
   client.on('guildCreate', async (guild) => {
@@ -1741,6 +1780,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     status.guildCount = client.guilds.cache.size;
     status.lastSyncAt = new Date().toISOString();
     status.mode = 'live_discord';
+    disconnectedSinceMs = null;
 
     const firstGuild = client.guilds.cache.first();
     if (firstGuild) {
@@ -1767,6 +1807,35 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
   });
 
+  const gatewayWatchdog = setInterval(async () => {
+    if (client.isReady()) {
+      disconnectedSinceMs = null;
+      status.discordConnected = true;
+      return;
+    }
+    status.discordConnected = false;
+    const now = Date.now();
+    if (disconnectedSinceMs === null) {
+      disconnectedSinceMs = now;
+      return;
+    }
+    if (now - disconnectedSinceMs > 45_000 && now - lastReconnectAttemptMs > 60_000) {
+      lastReconnectAttemptMs = now;
+      console.warn('[VeilGuard] Discord gateway unresponsive for >45s — attempting clean reconnect...');
+      try {
+        await client.destroy();
+      } catch {
+        // ignore destroy errors during reconnect
+      }
+      try {
+        await client.login(token);
+      } catch (err) {
+        console.error('[VeilGuard] Discord reconnect failed:', err);
+      }
+    }
+  }, 30_000);
+  gatewayWatchdog.unref();
+
   try {
     await client.login(token);
   } catch (err) {
@@ -1774,7 +1843,11 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
   }
 
   return {
-    getStatus: () => ({ ...status, guildCount: client.guilds.cache.size || status.guildCount }),
+    getStatus: () => ({
+      ...status,
+      discordConnected: client.isReady(),
+      guildCount: client.guilds.cache.size || status.guildCount,
+    }),
     publishConfessionToGuild: async (confession: Confession) => {
       if (!status.discordConnected) return;
       const { messageId, channelId } = await postConfessionToDiscordChannel(confession);
@@ -1830,6 +1903,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
     },
     stop: async () => {
+      clearInterval(gatewayWatchdog);
       await client.destroy();
     },
   };

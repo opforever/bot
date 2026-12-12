@@ -94,7 +94,10 @@ async function bootstrap() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, runtime: discordBot.getStatus() });
+    const runtime = discordBot.getStatus();
+    const tokenConfigured = Boolean(process.env.DISCORD_BOT_TOKEN?.trim());
+    const gatewayStalled = tokenConfigured && !runtime.discordConnected && process.uptime() > 90;
+    res.status(gatewayStalled ? 503 : 200).json({ ok: !gatewayStalled, runtime });
   });
 
   app.get('/api/state', (_req, res) => {
@@ -387,7 +390,7 @@ async function bootstrap() {
     });
   }
 
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[VeilGuard] Server running on http://localhost:${PORT}`);
   });
