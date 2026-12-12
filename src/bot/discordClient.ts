@@ -315,6 +315,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+    rest: { timeout: 20_000, retries: 2 },
   });
 
   const processedInteractions = new Set<string>();
@@ -1726,9 +1727,19 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
   let disconnectedSinceMs: number | null = Date.now();
   let lastReconnectAttemptMs = 0;
+  let loginInProgress = false;
+  let commandsSynced = false;
 
   client.on('error', (err) => {
     console.error('[VeilGuard] Discord client error:', err);
+  });
+
+  client.on('warn', (msg) => {
+    console.warn('[VeilGuard] Discord client warn:', msg);
+  });
+
+  client.rest.on('rateLimited', (info) => {
+    console.warn(`[VeilGuard] Discord REST rate-limited: ${info.route} (${info.timeToReset}ms)`);
   });
 
   client.on('shardError', (err, shardId) => {
@@ -1773,7 +1784,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     );
   });
 
-  client.once('ready', async () => {
+  client.on('ready', async () => {
     status.discordConnected = true;
     status.botTag = client.user?.tag || null;
     status.clientId = clientId || client.user?.id || null;
@@ -1781,6 +1792,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     status.lastSyncAt = new Date().toISOString();
     status.mode = 'live_discord';
     disconnectedSinceMs = null;
+    loginInProgress = false;
+    console.log(`[VeilGuard] Discord ready as ${status.botTag} (${status.guildCount} guild(s))`);
 
     const firstGuild = client.guilds.cache.first();
     if (firstGuild) {
@@ -1792,9 +1805,10 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
 
     const appId = status.clientId;
-    if (appId) {
+    if (appId && !commandsSynced) {
+      commandsSynced = true;
       try {
-        const rest = new REST({ version: '10' }).setToken(token);
+        const rest = new REST({ version: '10', timeout: 20_000 }).setToken(token);
         if (guildId) {
           await rest.put(Routes.applicationGuildCommands(appId, guildId), { body: SLASH_COMMANDS });
         } else {
@@ -1802,10 +1816,30 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         }
         console.log(`[VeilGuard] Registered ${SLASH_COMMANDS.length} slash commands for ${status.botTag}`);
       } catch (err) {
+        commandsSynced = false;
         console.error('[VeilGuard] Slash command registration failed:', err);
       }
     }
   });
+
+  async function attemptDiscordLogin(reason: string) {
+    if (loginInProgress) return;
+    loginInProgress = true;
+    lastReconnectAttemptMs = Date.now();
+    try {
+      console.log(`[VeilGuard] Starting Discord login (${reason})...`);
+      await Promise.race([
+        client.login(token),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Discord login timed out after 30s')), 30_000),
+        ),
+      ]);
+    } catch (err) {
+      console.error('[VeilGuard] Discord login failed:', err);
+    } finally {
+      loginInProgress = false;
+    }
+  }
 
   const gatewayWatchdog = setInterval(async () => {
     if (client.isReady()) {
@@ -1814,33 +1848,28 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       return;
     }
     status.discordConnected = false;
+    if (loginInProgress) {
+      return;
+    }
     const now = Date.now();
     if (disconnectedSinceMs === null) {
       disconnectedSinceMs = now;
       return;
     }
     if (now - disconnectedSinceMs > 45_000 && now - lastReconnectAttemptMs > 60_000) {
-      lastReconnectAttemptMs = now;
-      console.warn('[VeilGuard] Discord gateway unresponsive for >45s — attempting clean reconnect...');
+      console.warn('[VeilGuard] Discord gateway offline for >45s — reconnecting...');
       try {
         await client.destroy();
       } catch {
         // ignore destroy errors during reconnect
       }
-      try {
-        await client.login(token);
-      } catch (err) {
-        console.error('[VeilGuard] Discord reconnect failed:', err);
-      }
+      await attemptDiscordLogin('watchdog');
     }
   }, 30_000);
   gatewayWatchdog.unref();
 
-  try {
-    await client.login(token);
-  } catch (err) {
-    console.error('[VeilGuard] Discord login failed, continuing in simulator/API mode:', err);
-  }
+  // Do not block Express HTTP port binding while Discord gateway connects
+  void attemptDiscordLogin('startup');
 
   return {
     getStatus: () => ({
