@@ -50,6 +50,7 @@ import {
   banMemberFromConfessions,
   createPoll,
   ensureGuildRegistered,
+  extractChannelDiscordId,
   fileReport,
   findOrRegisterMember,
   parseCustomEmbedColor,
@@ -59,6 +60,7 @@ import {
   setNextConfessionNumber,
   submitConfession,
   submitReply,
+  syncGuildChannelNames,
   unbanMemberFromConfessions,
   updateSettings,
   votePoll,
@@ -68,6 +70,7 @@ import type {
   BotState,
   Confession,
   ConfessionReply,
+  DiscordTextChannelInfo,
   GuildMember,
   Poll,
   PollVoteVisibility,
@@ -80,6 +83,11 @@ export interface DiscordBridgeCallbacks {
 
 export interface DiscordBotHandle {
   getStatus: () => BotRuntimeStatus;
+  listGuildTextChannels: (guildId: string) => Promise<{
+    source: 'discord' | 'none';
+    guildName?: string;
+    channels: DiscordTextChannelInfo[];
+  }>;
   publishConfessionToGuild: (confession: Confession) => Promise<void>;
   markConfessionRemovedInGuild: (confession: Confession) => Promise<void>;
   syncClosedPolls: (closedPolls: Poll[]) => Promise<void>;
@@ -89,6 +97,60 @@ export interface DiscordBotHandle {
     guildId?: string,
   ) => Promise<{ executedInDiscord: boolean; note: string }>;
   stop: () => Promise<void>;
+}
+
+export interface RawDiscordChannelLike {
+  id: string;
+  name?: string | null;
+  type: number;
+  topic?: string | null;
+  parent_id?: string | null;
+  parentId?: string | null;
+  position?: number | null;
+  rawPosition?: number | null;
+}
+
+export function formatRawDiscordTextChannels(
+  rawChannels: Iterable<RawDiscordChannelLike | null | undefined>,
+): DiscordTextChannelInfo[] {
+  const list = Array.from(rawChannels).filter((c): c is RawDiscordChannelLike => Boolean(c && c.id));
+  const categoryById = new Map<string, { name: string; position: number }>();
+  for (const ch of list) {
+    if (ch.type === ChannelType.GuildCategory && ch.name) {
+      categoryById.set(ch.id, {
+        name: ch.name,
+        position: ch.rawPosition ?? ch.position ?? 0,
+      });
+    }
+  }
+
+  const textChannels: Array<DiscordTextChannelInfo & { categoryPos: number }> = [];
+  for (const ch of list) {
+    if (ch.type !== ChannelType.GuildText && ch.type !== ChannelType.GuildAnnouncement) {
+      continue;
+    }
+    const rawName = (ch.name || 'channel').trim();
+    const parentId = ch.parentId ?? ch.parent_id ?? undefined;
+    const parent = parentId ? categoryById.get(parentId) : undefined;
+    const position = ch.rawPosition ?? ch.position ?? 0;
+    textChannels.push({
+      id: ch.id,
+      name: `#${rawName}`,
+      rawName,
+      topic: (ch.topic || '').trim(),
+      parentName: parent?.name,
+      position,
+      categoryPos: parent ? parent.position : -1,
+    });
+  }
+
+  textChannels.sort((a, b) => {
+    if (a.categoryPos !== b.categoryPos) return a.categoryPos - b.categoryPos;
+    if (a.position !== b.position) return a.position - b.position;
+    return a.rawName.localeCompare(b.rawName);
+  });
+
+  return textChannels.map(({ categoryPos: _cat, ...rest }) => rest);
 }
 
 interface PendingPollDraft {
@@ -895,6 +957,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
   if (!token) {
     return {
       getStatus: () => ({ ...status }),
+      listGuildTextChannels: async () => ({ source: 'none', channels: [] }),
       publishConfessionToGuild: async () => undefined,
       markConfessionRemovedInGuild: async () => undefined,
       syncClosedPolls: async () => undefined,
@@ -1045,7 +1108,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     if (explicitChannel) {
       const byDiscordId = guildSettings.channels.find(
         (c) =>
-          c.id === `ch-${explicitChannel.id}` ||
+          extractChannelDiscordId(c) === explicitChannel.id ||
           c.name.toLowerCase() === `#${explicitChannel.name.toLowerCase()}`,
       );
       if (byDiscordId) {
@@ -1060,6 +1123,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             ...guildSettings.channels,
             {
               id: `ch-${explicitChannel.id}`,
+              discordChannelId: explicitChannel.id,
               name: `#${explicitChannel.name}`,
               topic: explicitChannel.topic || 'Discord confession channel',
               allowImages: true,
@@ -1082,10 +1146,13 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       const discCh = guild.channels.cache.get(preferredInteractionChannelId);
       if (discCh && discCh.isTextBased() && !discCh.isThread()) {
         const modLogClean = guildSettings.modLogChannelName.replace(/^#/, '').toLowerCase();
-        if (discCh.name.toLowerCase() !== modLogClean) {
+        const isModChannel =
+          (guildSettings.modLogChannelId && discCh.id === guildSettings.modLogChannelId) ||
+          discCh.name.toLowerCase() === modLogClean;
+        if (!isModChannel) {
           const matched = guildSettings.channels.find(
             (c) =>
-              c.id === `ch-${discCh.id}` ||
+              extractChannelDiscordId(c) === discCh.id ||
               c.name.replace(/^#/, '').toLowerCase() === discCh.name.toLowerCase(),
           );
           if (matched) {
@@ -1100,6 +1167,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
                 ...guildSettings.channels,
                 {
                   id: `ch-${discCh.id}`,
+                  discordChannelId: discCh.id,
                   name: `#${discCh.name}`,
                   topic: 'Discord confession channel',
                   allowImages: true,
@@ -1121,11 +1189,14 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
 
     const defaultCfg = guildSettings.channels[0];
-    const resolvedDisc = findTextChannel(guild, defaultCfg.name);
+    const defaultDiscordId = extractChannelDiscordId(defaultCfg);
+    const resolvedDisc =
+      (defaultDiscordId ? guild.channels.cache.get(defaultDiscordId) : undefined) ||
+      findTextChannel(guild, defaultCfg.name);
     return {
       state: currentState,
       channelId: defaultCfg.id,
-      discordChannelId: resolvedDisc?.id,
+      discordChannelId: resolvedDisc?.id || defaultDiscordId,
     };
   }
 
@@ -1192,7 +1263,11 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       const guild = guildOverride || (await resolveDiscordGuild(confession.guildId));
       if (!guild) return;
       const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
-      const logChannel = await resolveGuildTextChannel(guild, undefined, guildSettings.modLogChannelName);
+      const logChannel = await resolveGuildTextChannel(
+        guild,
+        guildSettings.modLogChannelId,
+        guildSettings.modLogChannelName,
+      );
       if (!logChannel) return;
 
       const row = new ActionRowBuilder<ButtonBuilder>();
@@ -1254,7 +1329,11 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       const guild = guildOverride || (await resolveDiscordGuild(reply.guildId || targetConf.guildId));
       if (!guild) return;
       const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
-      const logChannel = await resolveGuildTextChannel(guild, undefined, guildSettings.modLogChannelName);
+      const logChannel = await resolveGuildTextChannel(
+        guild,
+        guildSettings.modLogChannelId,
+        guildSettings.modLogChannelName,
+      );
       if (!logChannel) return;
 
       const authorMember = state.members.find((m) => m.id === reply.authorId);
@@ -1296,7 +1375,11 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       const guild = guildOverride || (await resolveDiscordGuild(poll.guildId));
       if (!guild) return;
       const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
-      const logChannel = await resolveGuildTextChannel(guild, undefined, guildSettings.modLogChannelName);
+      const logChannel = await resolveGuildTextChannel(
+        guild,
+        guildSettings.modLogChannelId,
+        guildSettings.modLogChannelName,
+      );
       if (!logChannel) return;
 
       const authorMember = state.members.find((m) => m.id === poll.authorId);
@@ -1332,7 +1415,11 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     try {
       const state = callbacks.getState();
       const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
-      const logChannel = await resolveGuildTextChannel(guild, undefined, guildSettings.modLogChannelName);
+      const logChannel = await resolveGuildTextChannel(
+        guild,
+        guildSettings.modLogChannelId,
+        guildSettings.modLogChannelName,
+      );
       if (!logChannel) return;
 
       const embed = new EmbedBuilder()
@@ -1593,7 +1680,19 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           const pickedConf = interaction.options.getChannel('confessions_channel') as TextChannel | null;
           const pickedAudit = interaction.options.getChannel('audit_log_channel') as TextChannel | null;
 
-          let confChannel = pickedConf || findTextChannel(interaction.guild, 'confessions');
+          const preGuildSettings = resolveGuildContext(
+            currentState,
+            interaction.guild.id,
+            interaction.guild.name,
+          ).target.settings;
+          const defaultConfDiscordId = extractChannelDiscordId(preGuildSettings.channels[0]);
+
+          let confChannel =
+            pickedConf ||
+            (defaultConfDiscordId
+              ? await resolveGuildTextChannel(interaction.guild, defaultConfDiscordId)
+              : undefined) ||
+            findTextChannel(interaction.guild, 'confessions');
           if (!confChannel) {
             confChannel = await interaction.guild.channels.create({
               name: 'confessions',
@@ -1602,7 +1701,12 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             });
           }
 
-          let auditChannel = pickedAudit || findTextChannel(interaction.guild, 'mod-audit-logs');
+          let auditChannel =
+            pickedAudit ||
+            (preGuildSettings.modLogChannelId
+              ? await resolveGuildTextChannel(interaction.guild, preGuildSettings.modLogChannelId)
+              : undefined) ||
+            findTextChannel(interaction.guild, 'mod-audit-logs');
           if (!auditChannel) {
             const overwrites = [
               {
@@ -1637,22 +1741,34 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             interaction.guild.name,
           ).target.settings;
 
-          const updatedChannels = guildSettings.channels.some(
+          const matchedIdx = guildSettings.channels.findIndex(
             (c) =>
-              c.id === `ch-${confChannel!.id}` ||
+              extractChannelDiscordId(c) === confChannel!.id ||
               c.name.toLowerCase() === `#${confChannel!.name.toLowerCase()}`,
-          )
-            ? guildSettings.channels
-            : [
-                {
-                  id: `ch-${confChannel.id}`,
-                  name: `#${confChannel.name}`,
-                  topic: confChannel.topic || 'Anonymous community confessions.',
-                  allowImages: true,
-                  allowReplies: true,
-                },
-                ...guildSettings.channels,
-              ];
+          );
+          const updatedChannels =
+            matchedIdx >= 0
+              ? guildSettings.channels.map((c, idx) =>
+                  idx === matchedIdx
+                    ? {
+                        ...c,
+                        discordChannelId: confChannel!.id,
+                        name: `#${confChannel!.name}`,
+                        topic: confChannel!.topic || c.topic,
+                      }
+                    : c,
+                )
+              : [
+                  {
+                    id: `ch-${confChannel.id}`,
+                    discordChannelId: confChannel.id,
+                    name: `#${confChannel.name}`,
+                    topic: confChannel.topic || 'Anonymous community confessions.',
+                    allowImages: true,
+                    allowReplies: true,
+                  },
+                  ...guildSettings.channels,
+                ];
 
           const res = updateSettings(
             currentState,
@@ -1660,6 +1776,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
               guildId: interaction.guild.id,
               guildName: interaction.guild.name,
               channels: updatedChannels,
+              modLogChannelId: auditChannel.id,
               modLogChannelName: `#${auditChannel.name}`,
             },
             interaction.user.id,
@@ -1704,10 +1821,11 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             : null;
         const currMatchesConfigured =
           currDiscCh &&
+          currDiscCh.id !== guildSettings.modLogChannelId &&
           currDiscCh.name.toLowerCase() !== modLogClean &&
           guildSettings.channels.some(
             (c) =>
-              c.id === `ch-${currDiscCh.id}` ||
+              extractChannelDiscordId(c) === currDiscCh.id ||
               c.name.replace(/^#/, '').toLowerCase() === currDiscCh.name.toLowerCase(),
           );
 
@@ -1879,11 +1997,31 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           .map((s) => s.trim())
           .filter(Boolean);
 
+        const pollGuildSettings = resolveGuildContext(
+          currentState,
+          interaction.guild.id,
+          interaction.guild.name,
+        ).target.settings;
+        const pollModLogClean = pollGuildSettings.modLogChannelName.replace(/^#/, '').toLowerCase();
+        const pollDiscCh =
+          interaction.channel && interaction.channel.isTextBased() && !interaction.channel.isDMBased()
+            ? (interaction.channel as TextChannel)
+            : null;
+        const pollMatchesConfigured =
+          pollDiscCh &&
+          pollDiscCh.id !== pollGuildSettings.modLogChannelId &&
+          pollDiscCh.name.toLowerCase() !== pollModLogClean &&
+          pollGuildSettings.channels.some(
+            (c) =>
+              extractChannelDiscordId(c) === pollDiscCh.id ||
+              c.name.replace(/^#/, '').toLowerCase() === pollDiscCh.name.toLowerCase(),
+          );
+
         const targetCfg = ensureSingleTargetConfigChannel(
           currentState,
           interaction.guild,
           null,
-          interaction.channelId,
+          pollMatchesConfigured ? pollDiscCh!.id : null,
           interaction.user.id,
           nowIso,
         );
@@ -1990,7 +2128,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           const guildSettings = resolveGuildContext(res.state, interaction.guild.id).target.settings;
           const logChannel = await resolveGuildTextChannel(
             interaction.guild,
-            undefined,
+            guildSettings.modLogChannelId,
             guildSettings.modLogChannelName,
           );
           if (logChannel) {
@@ -3218,13 +3356,37 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     disconnectedSinceMs = null;
   });
 
+  async function syncConnectedGuildChannels(guild: Guild, prevState: BotState): Promise<BotState> {
+    let nextState = ensureGuildRegistered(prevState, {
+      guildId: guild.id,
+      guildName: guild.name,
+    }).state;
+    const fetched = await guild.channels.fetch().catch(() => guild.channels.cache);
+    if (fetched) {
+      const channelList = formatRawDiscordTextChannels(
+        Array.from(fetched.values()).map((ch) =>
+          ch
+            ? {
+                id: ch.id,
+                name: ch.name,
+                type: ch.type,
+                topic: 'topic' in ch ? ch.topic : null,
+                parentId: ch.parentId,
+                rawPosition: 'rawPosition' in ch ? ch.rawPosition : null,
+              }
+            : null,
+        ),
+      );
+      nextState = syncGuildChannelNames(nextState, guild.id, guild.name, channelList).state;
+    }
+    return nextState;
+  }
+
   client.on('guildCreate', async (guild) => {
     status.guildCount = client.guilds.cache.size;
     status.lastSyncAt = new Date().toISOString();
-    const current = callbacks.getState();
-    callbacks.setState(
-      ensureGuildRegistered(current, { guildId: guild.id, guildName: guild.name }).state,
-    );
+    const nextState = await syncConnectedGuildChannels(guild, callbacks.getState());
+    callbacks.setState(nextState);
   });
 
   client.on('ready', async () => {
@@ -3240,10 +3402,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
     let nextState = callbacks.getState();
     for (const connectedGuild of client.guilds.cache.values()) {
-      nextState = ensureGuildRegistered(nextState, {
-        guildId: connectedGuild.id,
-        guildName: connectedGuild.name,
-      }).state;
+      nextState = await syncConnectedGuildChannels(connectedGuild, nextState);
     }
     callbacks.setState(nextState);
 
@@ -3345,6 +3504,55 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       discordConnected: client.isReady(),
       guildCount: client.guilds.cache.size || status.guildCount,
     }),
+    listGuildTextChannels: async (guildId: string) => {
+      try {
+        if (client.isReady()) {
+          const guild = await resolveDiscordGuild(guildId);
+          if (guild) {
+            const fetched = await guild.channels.fetch().catch(() => guild.channels.cache);
+            const channels = formatRawDiscordTextChannels(
+              Array.from(fetched.values()).map((ch) =>
+                ch
+                  ? {
+                      id: ch.id,
+                      name: ch.name,
+                      type: ch.type,
+                      topic: 'topic' in ch ? ch.topic : null,
+                      parentId: ch.parentId,
+                      rawPosition: 'rawPosition' in ch ? ch.rawPosition : null,
+                    }
+                  : null,
+              ),
+            );
+            return { source: 'discord', guildName: guild.name, channels };
+          }
+        }
+        const chRes = await fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/channels`, {
+          headers: { Authorization: `Bot ${token}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (chRes.ok) {
+          const raw = (await chRes.json()) as RawDiscordChannelLike[];
+          let guildName: string | undefined;
+          const guildRes = await fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}`, {
+            headers: { Authorization: `Bot ${token}` },
+            signal: AbortSignal.timeout(8_000),
+          }).catch(() => null);
+          if (guildRes && guildRes.ok) {
+            const gJson = (await guildRes.json().catch(() => null)) as { name?: string } | null;
+            guildName = gJson?.name;
+          }
+          return {
+            source: 'discord',
+            guildName,
+            channels: formatRawDiscordTextChannels(raw),
+          };
+        }
+      } catch (err) {
+        console.warn('[VeilGuard] Failed fetching Discord channels for guild', guildId, err);
+      }
+      return { source: 'none', channels: [] };
+    },
     publishConfessionToGuild: async (confession: Confession) => {
       if (!status.discordConnected) return;
       const targetGuild = await resolveDiscordGuild(confession.guildId);

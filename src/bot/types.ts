@@ -173,16 +173,27 @@ export interface ModerationLog {
 
 export interface ConfessionChannel {
   id: string;
+  discordChannelId?: string;
   name: string;
   topic: string;
   allowImages: boolean;
   allowReplies: boolean;
 }
 
+export interface DiscordTextChannelInfo {
+  id: string;
+  name: string;
+  rawName: string;
+  topic: string;
+  parentName?: string;
+  position: number;
+}
+
 export interface BotSettings {
   guildId: string;
   guildName: string;
   channels: ConfessionChannel[];
+  modLogChannelId?: string;
   modLogChannelName: string;
   reviewMode: boolean;
   autoFlagKeywords: string[];

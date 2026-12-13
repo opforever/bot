@@ -24,7 +24,7 @@ interface SidebarProps {
   activeGuildId: string;
   guildConfigs: GuildConfigEntry[];
   onSelectGuild: (guildId: string) => Promise<void>;
-  onAddGuild: (guildName: string) => Promise<void>;
+  onAddGuild: (guildName: string, guildId?: string) => Promise<void>;
   pendingCount: number;
   openReportsCount: number;
   runtime: BotRuntimeStatus;
@@ -49,6 +49,7 @@ export function Sidebar({
 }: SidebarProps) {
   const [addingGuild, setAddingGuild] = useState(false);
   const [newGuildName, setNewGuildName] = useState('');
+  const [newGuildId, setNewGuildId] = useState('');
   const [busyGuild, setBusyGuild] = useState(false);
 
   const navItems: {
@@ -71,8 +72,9 @@ export function Sidebar({
     if (!trimmed) return;
     setBusyGuild(true);
     try {
-      await onAddGuild(trimmed);
+      await onAddGuild(trimmed, newGuildId.trim() || undefined);
       setNewGuildName('');
+      setNewGuildId('');
       setAddingGuild(false);
     } finally {
       setBusyGuild(false);
@@ -158,6 +160,17 @@ export function Sidebar({
               placeholder="e.g. QA Sandbox Server"
               className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
+            <label htmlFor="new-server-id" className="sr-only">
+              Discord Server ID (optional)
+            </label>
+            <input
+              id="new-server-id"
+              type="text"
+              value={newGuildId}
+              onChange={(e) => setNewGuildId(e.target.value)}
+              placeholder="Server ID (optional)"
+              className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
             <div className="flex items-center gap-1.5">
               <button
                 type="submit"
@@ -171,6 +184,7 @@ export function Sidebar({
                 onClick={() => {
                   setAddingGuild(false);
                   setNewGuildName('');
+                  setNewGuildId('');
                 }}
                 className="px-2.5 py-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md"
               >

@@ -12,8 +12,10 @@ import {
   createPoll,
   deleteConfession,
   ensureGuildRegistered,
+  extractChannelDiscordId,
   fileReport,
   removeMemberFromServer,
+  resolveGuildContext,
   resolveReport,
   restoreMemberToServer,
   reviewConfession,
@@ -21,12 +23,19 @@ import {
   submitConfession,
   submitReply,
   switchActiveGuild,
+  syncGuildChannelNames,
   unbanMemberFromConfessions,
   updateSettings,
   votePoll,
 } from './src/bot/engine';
-import { createInitialSeedState, DEFAULT_TEST_GUILD_ID } from './src/bot/seed';
-import type { BotState, GuildConfigEntry } from './src/bot/types';
+import { createInitialSeedState } from './src/bot/seed';
+import {
+  SupabaseStore,
+  getSupabaseConfigFromEnv,
+  loadInitialBotState,
+  migratePersistedState,
+} from './src/bot/supabaseStore';
+import type { BotState, DiscordTextChannelInfo } from './src/bot/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,175 +43,18 @@ const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, 'data');
 const STORE_PATH = path.join(DATA_DIR, 'veilguard-store.json');
 
-function loadPersistedState(): BotState {
+function loadLocalPersistedState(): BotState {
   const defaults = createInitialSeedState();
   try {
     if (fs.existsSync(STORE_PATH)) {
       const raw = fs.readFileSync(STORE_PATH, 'utf-8');
       const parsed = JSON.parse(raw) as BotState;
       if (parsed && parsed.settings && Array.isArray(parsed.confessions)) {
-        const legacyFooters = new Set([
-          'Anonymous in public · Staff audit logs enabled',
-          'Use /confess to post anonymously · /report to alert staff',
-        ]);
-        const legacyFlagDefaults = ['doxx', 'leak', 'hate', 'raid', 'harass'];
-        const legacyBlockDefaults = ['discord.gg/scam', 'free-nitro-claim', 'slur_placeholder'];
-        const isLegacyFlag =
-          Array.isArray(parsed.settings.autoFlagKeywords) &&
-          JSON.stringify(parsed.settings.autoFlagKeywords) === JSON.stringify(legacyFlagDefaults);
-        const isLegacyBlock =
-          Array.isArray(parsed.settings.autoBlockKeywords) &&
-          JSON.stringify(parsed.settings.autoBlockKeywords) === JSON.stringify(legacyBlockDefaults);
-
-        const mergedSettings = {
-          ...defaults.settings,
-          ...parsed.settings,
-          autoFlagKeywords: isLegacyFlag ? [] : (parsed.settings.autoFlagKeywords ?? []),
-          autoBlockKeywords: isLegacyBlock ? [] : (parsed.settings.autoBlockKeywords ?? []),
-          footerText: legacyFooters.has(parsed.settings.footerText)
-            ? ''
-            : (parsed.settings.footerText ?? defaults.settings.footerText),
-        };
-        const activeGuildId = parsed.activeGuildId || mergedSettings.guildId || defaults.settings.guildId;
-        const legacySampleConfIds = new Set([
-          'conf-101',
-          'conf-102',
-          'conf-103',
-          'conf-104',
-          'conf-105',
-          'conf-106',
-          'conf-test-1',
-        ]);
-        const legacySampleReplyIds = new Set(['rep-201', 'rep-202', 'rep-203']);
-        const legacySamplePollIds = new Set(['poll-1']);
-        const legacySampleReportIds = new Set(['rep-case-1']);
-        const legacySampleLogIds = new Set(['log-101', 'log-102', 'log-103', 'log-104']);
-        const legacySampleMemberIds = new Set([
-          '104829103847120896',
-          '339184720194857210',
-          '482019384756102944',
-          '591028374651920384',
-          '774920183746501928',
-        ]);
-
-        const migratedConfessions = parsed.confessions
-          .filter((c) => !legacySampleConfIds.has(c.id))
-          .map((c) => ({
-            ...c,
-            guildId: c.guildId || activeGuildId,
-          }));
-
-        let migratedConfigs: GuildConfigEntry[] =
-          Array.isArray(parsed.guildConfigs) && parsed.guildConfigs.length > 0
-            ? parsed.guildConfigs.map((cfg) => ({
-                ...cfg,
-                guildName:
-                  cfg.guildName === 'Midnight Study Guild'
-                    ? 'Main Server'
-                    : cfg.guildName === 'Test Lab Server'
-                      ? 'Test Server'
-                      : cfg.guildName || cfg.settings?.guildName || 'Discord Server',
-                settings: {
-                  ...defaults.settings,
-                  ...cfg.settings,
-                  guildId: cfg.guildId,
-                  guildName:
-                    cfg.settings?.guildName === 'Midnight Study Guild'
-                      ? 'Main Server'
-                      : cfg.settings?.guildName === 'Test Lab Server'
-                        ? 'Test Server'
-                        : cfg.guildName || cfg.settings?.guildName || 'Discord Server',
-                  autoFlagKeywords: cfg.settings?.autoFlagKeywords ?? [],
-                  autoBlockKeywords: cfg.settings?.autoBlockKeywords ?? [],
-                },
-              }))
-            : [
-                {
-                  guildId: activeGuildId,
-                  guildName:
-                    mergedSettings.guildName === 'Midnight Study Guild'
-                      ? 'Main Server'
-                      : mergedSettings.guildName,
-                  nextConfessionNumber: parsed.nextConfessionNumber || defaults.nextConfessionNumber,
-                  nextPollNumber: parsed.nextPollNumber || defaults.nextPollNumber,
-                  settings: {
-                    ...mergedSettings,
-                    guildId: activeGuildId,
-                    guildName:
-                      mergedSettings.guildName === 'Midnight Study Guild'
-                        ? 'Main Server'
-                        : mergedSettings.guildName,
-                  },
-                },
-              ];
-
-        const hasSecondServerAlready = migratedConfigs.length >= 2;
-        if (!hasSecondServerAlready && !migratedConfigs.some((g) => g.guildId === DEFAULT_TEST_GUILD_ID)) {
-          const testSeedCfg = defaults.guildConfigs?.find((g) => g.guildId === DEFAULT_TEST_GUILD_ID);
-          if (testSeedCfg) {
-            migratedConfigs = [...migratedConfigs, testSeedCfg];
-          }
+        const result = migratePersistedState(parsed);
+        if (result.migrated) {
+          savePersistedState(result.state);
         }
-
-        const activeConfig = migratedConfigs.find((g) => g.guildId === activeGuildId) || migratedConfigs[0];
-
-        const migratedReplies = (parsed.replies || [])
-          .filter((r) => !legacySampleReplyIds.has(r.id))
-          .map((r) => ({
-            ...r,
-            guildId: r.guildId || activeGuildId,
-          }));
-        const migratedPolls = (parsed.polls || [])
-          .filter((p) => !legacySamplePollIds.has(p.id))
-          .map((p) => ({
-            ...p,
-            guildId: p.guildId || activeGuildId,
-            voteVisibility: p.voteVisibility || ('during' as const),
-          }));
-        const migratedReports = (parsed.reports || [])
-          .filter((r) => !legacySampleReportIds.has(r.id))
-          .map((r) => ({
-            ...r,
-            guildId: r.guildId || activeGuildId,
-          }));
-        const migratedLogs = (parsed.moderationLogs || [])
-          .filter((l) => !legacySampleLogIds.has(l.id))
-          .map((l) => ({
-            ...l,
-            guildId: l.guildId || activeGuildId,
-          }));
-
-        const referencedAuthorIds = new Set<string>([
-          ...migratedConfessions.map((c) => c.authorId),
-          ...migratedReplies.map((r) => r.authorId),
-          ...migratedPolls.map((p) => p.authorId),
-          ...migratedReports.map((r) => r.reporterId),
-        ]);
-        const filteredMembers = (parsed.members || []).filter(
-          (m) => !legacySampleMemberIds.has(m.id) || referencedAuthorIds.has(m.id),
-        );
-        const migratedMembers = filteredMembers.length > 0 ? filteredMembers : defaults.members;
-
-        return {
-          ...parsed,
-          activeGuildId: activeConfig.guildId,
-          guildConfigs: migratedConfigs,
-          settings: activeConfig.settings,
-          nextConfessionNumber:
-            migratedConfessions.length === 0 && parsed.nextConfessionNumber === 107
-              ? 1
-              : activeConfig.nextConfessionNumber,
-          nextPollNumber:
-            migratedPolls.length === 0 && parsed.nextPollNumber === 3
-              ? 1
-              : activeConfig.nextPollNumber,
-          members: migratedMembers,
-          confessions: migratedConfessions,
-          replies: migratedReplies,
-          polls: migratedPolls,
-          reports: migratedReports,
-          moderationLogs: migratedLogs,
-        };
+        return result.state;
       }
     }
   } catch (err) {
@@ -220,11 +72,34 @@ function savePersistedState(next: BotState): void {
 }
 
 async function bootstrap() {
-  let state: BotState = loadPersistedState();
+  let supabaseStore: SupabaseStore | null = null;
+  let activeStorageMode: 'supabase' | 'local_file' = 'local_file';
 
-  const updateState = (next: BotState) => {
+  try {
+    const supabaseConfig = getSupabaseConfigFromEnv(process.env);
+    if (supabaseConfig) {
+      supabaseStore = new SupabaseStore(supabaseConfig);
+    }
+  } catch (err) {
+    console.warn('[Supabase] Invalid configuration:', err instanceof Error ? err.message : err);
+  }
+
+  const hydrated = await loadInitialBotState({
+    supabaseStore,
+    loadLocalState: loadLocalPersistedState,
+    saveLocalState: savePersistedState,
+  });
+  let state: BotState = hydrated.state;
+  activeStorageMode = hydrated.storageMode;
+
+  const updateState = (next: BotState, options?: { forceFullSync?: boolean }) => {
     state = next;
     savePersistedState(state);
+    if (supabaseStore && activeStorageMode === 'supabase') {
+      void supabaseStore.enqueueSync(state, { forceFull: options?.forceFullSync }).catch((err) => {
+        console.error('[Supabase] Background sync failed:', err instanceof Error ? err.message : err);
+      });
+    }
   };
 
   const discordBot = await startDiscordBot({
@@ -276,6 +151,66 @@ async function bootstrap() {
     }
     updateState(result.state);
     res.json({ ok: true, guild: result.data, state: result.state });
+  });
+
+  app.get('/api/guilds/:guildId/channels', async (req, res) => {
+    const guildId = req.params.guildId?.trim();
+    if (!guildId) {
+      res.status(400).json({ ok: false, error: 'guildId is required.' });
+      return;
+    }
+
+    const discordRes = await discordBot.listGuildTextChannels(guildId);
+    if (discordRes.source === 'discord' && discordRes.channels.length > 0) {
+      const synced = syncGuildChannelNames(state, guildId, discordRes.guildName, discordRes.channels);
+      if (synced.changed) {
+        updateState(synced.state);
+      }
+      res.json({
+        ok: true,
+        source: 'discord',
+        channels: discordRes.channels,
+        state,
+      });
+      return;
+    }
+
+    const cfg = resolveGuildContext(state, guildId).target.settings;
+    const seenIds = new Set<string>();
+    const fallbackChannels: DiscordTextChannelInfo[] = [];
+    cfg.channels.forEach((ch, idx) => {
+      const id = extractChannelDiscordId(ch) || ch.id;
+      const rawName = ch.name.replace(/^#/, '');
+      if (!seenIds.has(id)) {
+        seenIds.add(id);
+        fallbackChannels.push({
+          id,
+          name: ch.name.startsWith('#') ? ch.name : `#${rawName}`,
+          rawName,
+          topic: ch.topic || '',
+          position: idx,
+        });
+      }
+    });
+
+    const modId = cfg.modLogChannelId || `modlog-${guildId}`;
+    const modRaw = cfg.modLogChannelName.replace(/^#/, '');
+    if (!seenIds.has(modId) && !fallbackChannels.some((c) => c.rawName.toLowerCase() === modRaw.toLowerCase())) {
+      fallbackChannels.push({
+        id: modId,
+        name: cfg.modLogChannelName.startsWith('#') ? cfg.modLogChannelName : `#${modRaw}`,
+        rawName: modRaw,
+        topic: 'Staff author audit logs channel',
+        position: fallbackChannels.length,
+      });
+    }
+
+    res.json({
+      ok: true,
+      source: 'configured',
+      channels: fallbackChannels,
+      state,
+    });
   });
 
   app.post('/api/guilds', (req, res) => {
@@ -635,7 +570,7 @@ async function bootstrap() {
 
   app.post('/api/reset-demo', (_req, res) => {
     const fresh = createInitialSeedState();
-    updateState(fresh);
+    updateState(fresh, { forceFullSync: true });
     res.json({ ok: true, state: fresh });
   });
 
@@ -655,9 +590,20 @@ async function bootstrap() {
   }
 
   const PORT = Number(process.env.PORT) || 3000;
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[VeilGuard] Server running on http://localhost:${PORT}`);
   });
+
+  const shutdown = async () => {
+    if (supabaseStore) {
+      await supabaseStore.flush().catch(() => {});
+    }
+    server.close(() => {
+      process.exit(0);
+    });
+  };
+  process.once('SIGINT', () => void shutdown());
+  process.once('SIGTERM', () => void shutdown());
 }
 
 bootstrap().catch((err) => {

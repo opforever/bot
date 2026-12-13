@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GuildPremiumTier } from 'discord.js';
-import { DEFAULT_SEED_GUILD_ID, DEFAULT_TEST_GUILD_ID, createInitialSeedState } from './seed';
+import {
+  DEFAULT_SEED_GUILD_ID,
+  DEFAULT_TEST_GUILD_ID,
+  ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID,
+  ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID,
+  ROBLOXISTAN_GUILD_ID,
+  ROBLOXISTAN_GUILD_NAME,
+  createInitialSeedState,
+} from './seed';
 import type { BotState } from './types';
 import { classifyMediaKind, inferAttachmentFileName } from '../utils/media';
 import {
@@ -12,11 +20,13 @@ import {
   shouldRevealPollVotes,
 } from '../utils/poll';
 import {
+  applyPresetGuildDefaults,
   banMemberFromConfessions,
   closeExpiredPolls,
   closePoll,
   createPoll,
   ensureGuildRegistered,
+  extractChannelDiscordId,
   fileReport,
   getMemberGuildStatus,
   parseCustomEmbedColor,
@@ -27,6 +37,7 @@ import {
   submitConfession,
   submitReply,
   switchActiveGuild,
+  syncGuildChannelNames,
   updateSettings,
   votePoll,
 } from './engine';
@@ -38,6 +49,7 @@ import {
   buildPublicConfessionPayload,
   buildPublicPollPayload,
   buildReplyAuditPayload,
+  formatRawDiscordTextChannels,
   getGuildMaxUploadBytes,
   prepareMediaForEmbed,
 } from './discordClient';
@@ -809,13 +821,14 @@ test('multi-server (2+ Discord servers) workspaces isolate settings, numbering, 
   assert.equal(getMemberGuildStatus(m1, DEFAULT_TEST_GUILD_ID).confessionBanned, true);
   assert.equal(getMemberGuildStatus(m1, DEFAULT_SEED_GUILD_ID).confessionBanned, false);
 
-  // Register a 3rd server dynamically
+  // Register another server dynamically
+  const beforeCount = (banIn2.state.guildConfigs || []).length;
   const reg3 = ensureGuildRegistered(banIn2.state, {
     guildId: '777000111222333444',
     guildName: 'Third Live Guild',
   });
   assert.equal(reg3.created, true);
-  assert.equal(reg3.state.guildConfigs?.length, 3);
+  assert.equal(reg3.state.guildConfigs?.length, beforeCount + 1);
 
   // Posting in Server 1 still works for @member_one and starts at #107
   const backTo1 = switchActiveGuild(reg3.state, DEFAULT_SEED_GUILD_ID);
@@ -1024,4 +1037,107 @@ test('polls and replies emit unmasked Discord audit payloads and moderation logs
   assert.ok(pollFieldNames.includes('Vote Visibility'));
   assert.equal(pollAudit.embed.data.fields?.find((f) => f.name === 'Author Username')?.value, '@member_one');
 });
+
+test('Robloxistan preset defaults enforce confession & log channel IDs and Discord channel sync updates names cleanly', () => {
+  const seed = createInitialSeedState();
+  const robloxistanCfg = seed.guildConfigs?.find((g) => g.guildId === ROBLOXISTAN_GUILD_ID);
+  assert.ok(robloxistanCfg);
+  assert.equal(robloxistanCfg.guildName, ROBLOXISTAN_GUILD_NAME);
+  assert.equal(extractChannelDiscordId(robloxistanCfg.settings.channels[0]), ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID);
+  assert.equal(robloxistanCfg.settings.modLogChannelId, ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID);
+
+  // Dynamically registering Robloxistan from scratch always applies the preset defaults
+  const strippedSeed: BotState = {
+    ...seed,
+    guildConfigs: (seed.guildConfigs || []).filter((g) => g.guildId !== ROBLOXISTAN_GUILD_ID),
+  };
+  const registered = ensureGuildRegistered(strippedSeed, {
+    guildId: ROBLOXISTAN_GUILD_ID,
+    guildName: 'Robloxistan',
+  });
+  assert.equal(registered.created, true);
+  assert.equal(
+    extractChannelDiscordId(registered.entry.settings.channels[0]),
+    ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID,
+  );
+  assert.equal(registered.entry.settings.modLogChannelId, ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID);
+
+  // Upgrading a legacy Robloxistan entry without real Discord IDs applies preset channel & log IDs
+  const upgraded = applyPresetGuildDefaults({
+    guildId: ROBLOXISTAN_GUILD_ID,
+    guildName: 'Server 4668',
+    nextConfessionNumber: 5,
+    nextPollNumber: 2,
+    settings: {
+      ...seed.settings,
+      guildId: ROBLOXISTAN_GUILD_ID,
+      guildName: 'Server 4668',
+      channels: [
+        {
+          id: `ch-${ROBLOXISTAN_GUILD_ID}-confessions`,
+          name: '#confessions',
+          topic: 'Old placeholder',
+          allowImages: true,
+          allowReplies: true,
+        },
+      ],
+      modLogChannelId: undefined,
+    },
+  });
+  assert.equal(upgraded.guildName, ROBLOXISTAN_GUILD_NAME);
+  assert.equal(extractChannelDiscordId(upgraded.settings.channels[0]), ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID);
+  assert.equal(upgraded.settings.modLogChannelId, ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID);
+
+  // formatRawDiscordTextChannels filters text/announcement channels, maps categories, and sorts by position
+  const formatted = formatRawDiscordTextChannels([
+    { id: 'cat-1', type: 4, name: 'Community', position: 0 },
+    { id: 'cat-2', type: 4, name: 'Moderation', position: 1 },
+    { id: 'voice-1', type: 2, name: 'General Voice', position: 0 },
+    {
+      id: ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID,
+      type: 0,
+      name: 'staff-audit-trail',
+      topic: 'Private mod log',
+      parent_id: 'cat-2',
+      position: 2,
+    },
+    {
+      id: ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID,
+      type: 0,
+      name: 'anonymous-confessions',
+      topic: 'Speak freely',
+      parent_id: 'cat-1',
+      position: 1,
+    },
+    {
+      id: '999888777666555444',
+      type: 5,
+      name: 'announcements',
+      position: 0,
+    },
+  ]);
+  assert.equal(formatted.length, 3);
+  assert.equal(formatted[0].id, '999888777666555444');
+  assert.equal(formatted[1].id, ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID);
+  assert.equal(formatted[1].name, '#anonymous-confessions');
+  assert.equal(formatted[1].parentName, 'Community');
+  assert.equal(formatted[2].id, ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID);
+  assert.equal(formatted[2].parentName, 'Moderation');
+
+  // syncGuildChannelNames syncs real Discord #names and topics without adding moderationLogs noise
+  const logCountBefore = registered.state.moderationLogs.length;
+  const synced = syncGuildChannelNames(registered.state, ROBLOXISTAN_GUILD_ID, 'Robloxistan', formatted);
+  assert.equal(synced.changed, true);
+  assert.equal(synced.state.moderationLogs.length, logCountBefore);
+  const syncedRobloxistan = synced.state.guildConfigs?.find((g) => g.guildId === ROBLOXISTAN_GUILD_ID);
+  assert.ok(syncedRobloxistan);
+  assert.equal(syncedRobloxistan.settings.channels[0].name, '#anonymous-confessions');
+  assert.equal(syncedRobloxistan.settings.channels[0].topic, 'Speak freely');
+  assert.equal(syncedRobloxistan.settings.modLogChannelName, '#staff-audit-trail');
+
+  // Re-running with identical channels is a no-op
+  const syncedAgain = syncGuildChannelNames(synced.state, ROBLOXISTAN_GUILD_ID, 'Robloxistan', formatted);
+  assert.equal(syncedAgain.changed, false);
+});
+
 

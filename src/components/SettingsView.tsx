@@ -1,18 +1,31 @@
-import { useEffect, useState } from 'react';
-import { Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
-import type { BotSettings, BotState } from '../bot/types';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { botApi } from '../api/client';
+import type { BotSettings, BotState, ConfessionChannel, DiscordTextChannelInfo } from '../bot/types';
 
 interface SettingsViewProps {
   state: BotState;
   onSaveSettings: (partial: Partial<BotSettings>, nextConfessionNumber?: number) => Promise<void>;
   onResetDemo: () => Promise<void>;
+  onStateSync?: (nextState: BotState) => void;
 }
 
 const PRESET_COLORS = ['#5865F2', '#0F172A', '#059669', '#D97706', '#E11D48', '#0284C7'];
 
-export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsViewProps) {
+function extractLocalDiscordId(ch?: Pick<ConfessionChannel, 'id' | 'discordChannelId'> | null): string | undefined {
+  if (!ch) return undefined;
+  if (ch.discordChannelId && /^\d{15,22}$/.test(ch.discordChannelId.trim())) {
+    return ch.discordChannelId.trim();
+  }
+  const match = ch.id.match(/^ch-(\d{15,22})$/);
+  return match ? match[1] : undefined;
+}
+
+export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }: SettingsViewProps) {
   const [guildName, setGuildName] = useState(state.settings.guildName);
+  const [modLogChannelId, setModLogChannelId] = useState(state.settings.modLogChannelId || '');
   const [modLogChannelName, setModLogChannelName] = useState(state.settings.modLogChannelName);
+  const [customModLogMode, setCustomModLogMode] = useState(false);
   const [nextConfessionNumber, setNextConfessionNumber] = useState(state.nextConfessionNumber);
   const [reviewMode, setReviewMode] = useState(state.settings.reviewMode);
   const [notifyUsersOfAuditLogs, setNotifyUsersOfAuditLogs] = useState(
@@ -33,8 +46,36 @@ export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsVie
   const [channels, setChannels] = useState(state.settings.channels);
   const [newChannelName, setNewChannelName] = useState('');
   const [newChannelTopic, setNewChannelTopic] = useState('');
+  const [selectedDiscordAddId, setSelectedDiscordAddId] = useState('');
+  const [fetchedChannels, setFetchedChannels] = useState<DiscordTextChannelInfo[]>([]);
+  const [channelSource, setChannelSource] = useState<'discord' | 'configured'>('configured');
+  const [loadingChannels, setLoadingChannels] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState(false);
+
+  const fetchChannels = useCallback(
+    async (guildId: string, syncParent = true) => {
+      if (!guildId) return;
+      setLoadingChannels(true);
+      try {
+        const res = await botApi.getGuildChannels(guildId);
+        setFetchedChannels(res.channels);
+        setChannelSource(res.source);
+        if (syncParent && res.state && onStateSync) {
+          onStateSync(res.state);
+        }
+      } catch {
+        // ignore transient fetch errors and keep existing dropdown options
+      } finally {
+        setLoadingChannels(false);
+      }
+    },
+    [onStateSync],
+  );
+
+  useEffect(() => {
+    void fetchChannels(state.settings.guildId, true);
+  }, [state.settings.guildId, fetchChannels]);
 
   useEffect(() => {
     setNextConfessionNumber(state.nextConfessionNumber);
@@ -43,7 +84,9 @@ export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsVie
   useEffect(() => {
     setSavedFeedback(false);
     setGuildName(state.settings.guildName);
+    setModLogChannelId(state.settings.modLogChannelId || '');
     setModLogChannelName(state.settings.modLogChannelName);
+    setCustomModLogMode(false);
     setReviewMode(state.settings.reviewMode);
     setNotifyUsersOfAuditLogs(state.settings.notifyUsersOfAuditLogs);
     setAllowImages(state.settings.allowImages);
@@ -65,12 +108,12 @@ export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsVie
     setSavedFeedback(false);
     try {
       const cleanStartNum = Math.max(1, Math.floor(Number(nextConfessionNumber) || state.nextConfessionNumber));
+      const cleanLogName = modLogChannelName.trim() || '#mod-audit-logs';
       await onSaveSettings(
         {
           guildName: guildName.trim() || state.settings.guildName,
-          modLogChannelName: modLogChannelName.startsWith('#')
-            ? modLogChannelName.trim()
-            : `#${modLogChannelName.trim()}`,
+          modLogChannelId: modLogChannelId.trim() || undefined,
+          modLogChannelName: cleanLogName.startsWith('#') ? cleanLogName : `#${cleanLogName}`,
           reviewMode,
           notifyUsersOfAuditLogs,
           allowImages,
@@ -98,6 +141,135 @@ export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsVie
     } finally {
       setSaving(false);
     }
+  };
+
+  const defaultChannel = channels[0];
+  const defaultChannelKey = defaultChannel
+    ? extractLocalDiscordId(defaultChannel) || defaultChannel.id
+    : '';
+
+  const selectableChannels = useMemo(() => {
+    const seen = new Set<string>();
+    const list: DiscordTextChannelInfo[] = [];
+    for (const ch of fetchedChannels) {
+      if (!seen.has(ch.id)) {
+        seen.add(ch.id);
+        list.push(ch);
+      }
+    }
+    channels.forEach((ch, idx) => {
+      const key = extractLocalDiscordId(ch) || ch.id;
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push({
+          id: key,
+          name: ch.name,
+          rawName: ch.name.replace(/^#/, ''),
+          topic: ch.topic,
+          position: 1000 + idx,
+        });
+      }
+    });
+    const modKey = modLogChannelId || `modlog-${state.settings.guildId}`;
+    if (
+      !seen.has(modKey) &&
+      !list.some((c) => c.name.toLowerCase() === modLogChannelName.toLowerCase())
+    ) {
+      list.push({
+        id: modKey,
+        name: modLogChannelName.startsWith('#') ? modLogChannelName : `#${modLogChannelName}`,
+        rawName: modLogChannelName.replace(/^#/, ''),
+        topic: 'Staff audit logs channel',
+        position: 2000,
+      });
+    }
+    return list;
+  }, [fetchedChannels, channels, modLogChannelId, modLogChannelName, state.settings.guildId]);
+
+  const selectedModLogKey = useMemo(() => {
+    if (customModLogMode) return '__custom__';
+    if (modLogChannelId && selectableChannels.some((c) => c.id === modLogChannelId)) {
+      return modLogChannelId;
+    }
+    const byName = selectableChannels.find(
+      (c) => c.name.toLowerCase() === modLogChannelName.toLowerCase(),
+    );
+    return byName ? byName.id : '__custom__';
+  }, [customModLogMode, modLogChannelId, modLogChannelName, selectableChannels]);
+
+  const handleSelectDefaultConfessionChannel = (selectedId: string) => {
+    const picked = selectableChannels.find((c) => c.id === selectedId);
+    if (!picked) return;
+    const isDiscordSnowflake = /^\d{15,22}$/.test(picked.id);
+    const existingIdx = channels.findIndex(
+      (c) =>
+        (extractLocalDiscordId(c) || c.id) === picked.id ||
+        c.name.toLowerCase() === picked.name.toLowerCase(),
+    );
+    if (existingIdx >= 0) {
+      const matched = channels[existingIdx];
+      const updatedEntry: ConfessionChannel = {
+        ...matched,
+        ...(isDiscordSnowflake ? { discordChannelId: picked.id } : {}),
+        name: picked.name,
+        topic: picked.topic || matched.topic,
+      };
+      setChannels([updatedEntry, ...channels.filter((_, i) => i !== existingIdx)]);
+      return;
+    }
+
+    const newEntry: ConfessionChannel = {
+      id: isDiscordSnowflake ? `ch-${picked.id}` : picked.id,
+      ...(isDiscordSnowflake ? { discordChannelId: picked.id } : {}),
+      name: picked.name,
+      topic: picked.topic || 'Anonymous community confessions.',
+      allowImages: true,
+      allowReplies: true,
+    };
+    const isFirstPlaceholder =
+      channels.length === 1 && !extractLocalDiscordId(channels[0]) && channels[0].name === '#confessions';
+    setChannels(isFirstPlaceholder ? [newEntry] : [newEntry, ...channels]);
+  };
+
+  const handleSelectModLogChannel = (selectedValue: string) => {
+    if (selectedValue === '__custom__') {
+      setCustomModLogMode(true);
+      setModLogChannelId('');
+      return;
+    }
+    setCustomModLogMode(false);
+    const picked = selectableChannels.find((c) => c.id === selectedValue);
+    if (!picked) return;
+    const isDiscordSnowflake = /^\d{15,22}$/.test(picked.id);
+    setModLogChannelId(isDiscordSnowflake ? picked.id : '');
+    setModLogChannelName(picked.name);
+  };
+
+  const addableFetchedChannels = useMemo(
+    () =>
+      fetchedChannels.filter(
+        (fc) => !channels.some((c) => (extractLocalDiscordId(c) || c.id) === fc.id),
+      ),
+    [fetchedChannels, channels],
+  );
+
+  const handleAddDiscordChannel = (discordId: string) => {
+    const picked = fetchedChannels.find((c) => c.id === discordId);
+    if (!picked) return;
+    if (channels.some((c) => (extractLocalDiscordId(c) || c.id) === picked.id)) return;
+    const isDiscordSnowflake = /^\d{15,22}$/.test(picked.id);
+    setChannels((prev) => [
+      ...prev,
+      {
+        id: isDiscordSnowflake ? `ch-${picked.id}` : picked.id,
+        ...(isDiscordSnowflake ? { discordChannelId: picked.id } : {}),
+        name: picked.name,
+        topic: picked.topic || 'Anonymous confessions channel.',
+        allowImages: true,
+        allowReplies: true,
+      },
+    ]);
+    setSelectedDiscordAddId('');
   };
 
   const handleAddChannel = () => {
@@ -173,17 +345,93 @@ export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsVie
             />
           </div>
 
+          <div className="space-y-1.5 flex flex-col justify-end">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700">Discord Channel Sync</span>
+              <span className="text-[11px] font-mono text-slate-500">
+                Server ID: {state.settings.guildId}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg">
+              <span className="text-xs text-slate-600 truncate">
+                {loadingChannels
+                  ? 'Fetching channels from Discord...'
+                  : channelSource === 'discord'
+                    ? `Fetched ${fetchedChannels.length} live Discord channels`
+                    : 'Using saved channel list'}
+              </span>
+              <button
+                type="button"
+                disabled={loadingChannels}
+                onClick={() => void fetchChannels(state.settings.guildId, true)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800 whitespace-nowrap disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingChannels ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
+          </div>
+
           <div className="space-y-1.5">
-            <label htmlFor="modlog-channel-input" className="text-xs font-semibold text-slate-700">
-              Staff Author Audit Channel
+            <label htmlFor="default-confession-channel-select" className="text-xs font-semibold text-slate-700">
+              Default Confession Channel
             </label>
-            <input
-              id="modlog-channel-input"
-              type="text"
-              value={modLogChannelName}
-              onChange={(e) => setModLogChannelName(e.target.value)}
-              className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
+            <select
+              id="default-confession-channel-select"
+              value={defaultChannelKey}
+              onChange={(e) => handleSelectDefaultConfessionChannel(e.target.value)}
+              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              {selectableChannels.map((ch) => {
+                const isSnowflake = /^\d{15,22}$/.test(ch.id);
+                const label = `${ch.parentName ? `${ch.parentName} / ` : ''}${ch.name}${isSnowflake ? ` (${ch.id})` : ''}`;
+                return (
+                  <option key={ch.id} value={ch.id}>
+                    {label}
+                  </option>
+                );
+              })}
+            </select>
+            <p className="text-[11px] text-slate-500">
+              Used when members run <span className="font-mono">/confess</span> or{' '}
+              <span className="font-mono">/poll</span> without picking another channel.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="modlog-channel-select" className="text-xs font-semibold text-slate-700">
+              Staff Author Audit Channel (Logs)
+            </label>
+            <select
+              id="modlog-channel-select"
+              value={selectedModLogKey}
+              onChange={(e) => handleSelectModLogChannel(e.target.value)}
+              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              {selectableChannels.map((ch) => {
+                const isSnowflake = /^\d{15,22}$/.test(ch.id);
+                const label = `${ch.parentName ? `${ch.parentName} / ` : ''}${ch.name}${isSnowflake ? ` (${ch.id})` : ''}`;
+                return (
+                  <option key={ch.id} value={ch.id}>
+                    {label}
+                  </option>
+                );
+              })}
+              <option value="__custom__">Custom channel name...</option>
+            </select>
+            {selectedModLogKey === '__custom__' && (
+              <input
+                id="modlog-channel-input"
+                type="text"
+                value={modLogChannelName}
+                onChange={(e) => {
+                  setModLogChannelId('');
+                  setModLogChannelName(e.target.value);
+                }}
+                placeholder="#mod-audit-logs"
+                className="w-full mt-1.5 px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -425,58 +673,107 @@ export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsVie
         </div>
 
         <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
-          {channels.map((ch) => (
-            <div
-              key={ch.id}
-              className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-            >
-              <div>
-                <div className="text-sm font-mono font-semibold text-slate-900">{ch.name}</div>
-                <div className="text-xs text-slate-500">{ch.topic}</div>
+          {channels.map((ch, idx) => {
+            const linkedId = extractLocalDiscordId(ch);
+            return (
+              <div
+                key={ch.id}
+                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-mono font-semibold text-slate-900">{ch.name}</span>
+                    {idx === 0 && (
+                      <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        Default
+                      </span>
+                    )}
+                    {linkedId && (
+                      <span className="text-[11px] font-mono text-slate-400">
+                        ID: {linkedId}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-500">{ch.topic}</div>
+                </div>
+                <div className="flex items-center gap-4 text-xs">
+                  {idx > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setChannels((prev) => [ch, ...prev.filter((item) => item.id !== ch.id)])
+                      }
+                      className="text-indigo-600 hover:text-indigo-800 font-medium whitespace-nowrap"
+                    >
+                      Set Default
+                    </button>
+                  )}
+                  <label className="inline-flex items-center gap-1.5 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={ch.allowImages}
+                      onChange={(e) =>
+                        setChannels((prev) =>
+                          prev.map((item) =>
+                            item.id === ch.id ? { ...item, allowImages: e.target.checked } : item,
+                          ),
+                        )
+                      }
+                    />
+                    Media
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={ch.allowReplies}
+                      onChange={(e) =>
+                        setChannels((prev) =>
+                          prev.map((item) =>
+                            item.id === ch.id ? { ...item, allowReplies: e.target.checked } : item,
+                          ),
+                        )
+                      }
+                    />
+                    Replies
+                  </label>
+                  {channels.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setChannels((prev) => prev.filter((item) => item.id !== ch.id))}
+                      aria-label={`Remove channel ${ch.name}`}
+                      className="p-1.5 text-slate-400 hover:text-rose-600 rounded"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="flex items-center gap-4 text-xs">
-                <label className="inline-flex items-center gap-1.5 text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={ch.allowImages}
-                    onChange={(e) =>
-                      setChannels((prev) =>
-                        prev.map((item) =>
-                          item.id === ch.id ? { ...item, allowImages: e.target.checked } : item,
-                        ),
-                      )
-                    }
-                  />
-                  Media
-                </label>
-                <label className="inline-flex items-center gap-1.5 text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={ch.allowReplies}
-                    onChange={(e) =>
-                      setChannels((prev) =>
-                        prev.map((item) =>
-                          item.id === ch.id ? { ...item, allowReplies: e.target.checked } : item,
-                        ),
-                      )
-                    }
-                  />
-                  Replies
-                </label>
-                {channels.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setChannels((prev) => prev.filter((item) => item.id !== ch.id))}
-                    aria-label={`Remove channel ${ch.name}`}
-                    className="p-1.5 text-slate-400 hover:text-rose-600 rounded"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
+
+        {addableFetchedChannels.length > 0 && (
+          <div className="flex flex-col sm:flex-row gap-2 pt-1">
+            <select
+              aria-label="Add existing Discord channel"
+              value={selectedDiscordAddId}
+              onChange={(e) => {
+                if (e.target.value) {
+                  handleAddDiscordChannel(e.target.value);
+                }
+              }}
+              className="flex-1 px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="">Select a Discord channel to add...</option>
+              {addableFetchedChannels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  {ch.parentName ? `${ch.parentName} / ` : ''}
+                  {ch.name} ({ch.id})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div className="flex flex-col sm:flex-row gap-2 pt-1">
           <input

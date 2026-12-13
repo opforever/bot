@@ -5,6 +5,11 @@ export const BOT_EMBLEM_URL = '/src/assets/images/bot_emblem_1797013150888.jpg';
 export const DEFAULT_SEED_GUILD_ID = '982410442190233600';
 export const DEFAULT_TEST_GUILD_ID = '991044821753901122';
 
+export const ROBLOXISTAN_GUILD_ID = '1394693679096004668';
+export const ROBLOXISTAN_GUILD_NAME = 'Robloxistan';
+export const ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID = '1525708336190853271';
+export const ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID = '1581029495014424756';
+
 export function createInitialSeedState(): BotState {
   const primarySettings = {
     guildId: DEFAULT_SEED_GUILD_ID,
@@ -60,6 +65,35 @@ export function createInitialSeedState(): BotState {
     maxConfessionLength: 1800,
   };
 
+  const robloxistanSettings = {
+    guildId: ROBLOXISTAN_GUILD_ID,
+    guildName: ROBLOXISTAN_GUILD_NAME,
+    channels: [
+      {
+        id: `ch-${ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID}`,
+        discordChannelId: ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID,
+        name: '#confessions',
+        topic: 'Anonymous community confessions. Moderated 24/7 by server staff.',
+        allowImages: true,
+        allowReplies: true,
+      },
+    ],
+    modLogChannelId: ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID,
+    modLogChannelName: '#mod-audit-logs',
+    reviewMode: false,
+    autoFlagKeywords: [] as string[],
+    autoBlockKeywords: [] as string[],
+    cooldownSeconds: 0,
+    embedColor: '#5865F2',
+    randomEmbedColors: true,
+    footerText: '',
+    notifyUsersOfAuditLogs: true,
+    allowImages: true,
+    allowReplies: true,
+    allowPolls: true,
+    maxConfessionLength: 1800,
+  };
+
   return {
     activeGuildId: DEFAULT_SEED_GUILD_ID,
     nextConfessionNumber: 1,
@@ -79,6 +113,13 @@ export function createInitialSeedState(): BotState {
         nextConfessionNumber: 1,
         nextPollNumber: 1,
         settings: testServerSettings,
+      },
+      {
+        guildId: ROBLOXISTAN_GUILD_ID,
+        guildName: robloxistanSettings.guildName,
+        nextConfessionNumber: 1,
+        nextPollNumber: 1,
+        settings: robloxistanSettings,
       },
     ],
     members: [

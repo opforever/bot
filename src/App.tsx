@@ -185,8 +185,8 @@ export default function App() {
           setState(res.state);
           showToast(`Switched active server to ${res.guild.guildName}.`);
         }}
-        onAddGuild={async (guildName) => {
-          const res = await botApi.addGuild(guildName);
+        onAddGuild={async (guildName, guildId) => {
+          const res = await botApi.addGuild(guildName, guildId);
           setState(res.state);
           showToast(`Added server "${res.guild.guildName}".`);
         }}
@@ -435,6 +435,7 @@ export default function App() {
           {activeTab === 'settings' && (
             <SettingsView
               state={state}
+              onStateSync={setState}
               onSaveSettings={async (
                 partial: Partial<BotSettings>,
                 nextConfessionNumber?: number,

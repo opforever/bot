@@ -1,4 +1,11 @@
-import type { BotRuntimeStatus, BotSettings, BotState, GuildConfigEntry, PollVoteVisibility } from '../bot/types';
+import type {
+  BotRuntimeStatus,
+  BotSettings,
+  BotState,
+  DiscordTextChannelInfo,
+  GuildConfigEntry,
+  PollVoteVisibility,
+} from '../bot/types';
 
 export interface StateResponse {
   state: BotState;
@@ -25,6 +32,14 @@ export const botApi = {
       method: 'POST',
       body: JSON.stringify({ guildId }),
     }),
+
+  getGuildChannels: (guildId: string) =>
+    requestJson<{
+      ok: boolean;
+      source: 'discord' | 'configured';
+      channels: DiscordTextChannelInfo[];
+      state?: BotState;
+    }>(`/api/guilds/${encodeURIComponent(guildId)}/channels`),
 
   addGuild: (guildName: string, guildId?: string) =>
     requestJson<{ ok: boolean; guild: GuildConfigEntry; state: BotState }>('/api/guilds', {

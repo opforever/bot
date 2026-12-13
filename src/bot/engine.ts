@@ -6,11 +6,19 @@ import {
   formatDurationLabel,
   isPollExpired,
 } from '../utils/poll';
+import {
+  ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID,
+  ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID,
+  ROBLOXISTAN_GUILD_ID,
+  ROBLOXISTAN_GUILD_NAME,
+} from './seed';
 import type {
   BotSettings,
   BotState,
   Confession,
+  ConfessionChannel,
   ConfessionReply,
+  DiscordTextChannelInfo,
   EngineResult,
   GuildConfigEntry,
   GuildMember,
@@ -25,24 +33,50 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+export function extractChannelDiscordId(
+  channel?: Pick<ConfessionChannel, 'id' | 'discordChannelId'> | null,
+): string | undefined {
+  if (!channel) return undefined;
+  if (channel.discordChannelId && /^\d{15,22}$/.test(channel.discordChannelId.trim())) {
+    return channel.discordChannelId.trim();
+  }
+  const match = channel.id.match(/^ch-(\d{15,22})$/);
+  return match ? match[1] : undefined;
+}
+
 function buildDefaultGuildConfig(guildId: string, guildName: string): GuildConfigEntry {
+  const isRobloxistan = guildId === ROBLOXISTAN_GUILD_ID;
+  const resolvedName =
+    isRobloxistan && (!guildName || guildName.startsWith('Server '))
+      ? ROBLOXISTAN_GUILD_NAME
+      : guildName;
+  const defaultChannel: ConfessionChannel = isRobloxistan
+    ? {
+        id: `ch-${ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID}`,
+        discordChannelId: ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID,
+        name: '#confessions',
+        topic: 'Anonymous community confessions. Moderated 24/7 by server staff.',
+        allowImages: true,
+        allowReplies: true,
+      }
+    : {
+        id: `ch-${guildId}-confessions`,
+        name: '#confessions',
+        topic: 'Anonymous community confessions. Moderated 24/7 by server staff.',
+        allowImages: true,
+        allowReplies: true,
+      };
+
   return {
     guildId,
-    guildName,
+    guildName: resolvedName,
     nextConfessionNumber: 1,
     nextPollNumber: 1,
     settings: {
       guildId,
-      guildName,
-      channels: [
-        {
-          id: `ch-${guildId}-confessions`,
-          name: '#confessions',
-          topic: 'Anonymous community confessions. Moderated 24/7 by server staff.',
-          allowImages: true,
-          allowReplies: true,
-        },
-      ],
+      guildName: resolvedName,
+      channels: [defaultChannel],
+      ...(isRobloxistan ? { modLogChannelId: ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID } : {}),
       modLogChannelName: '#mod-audit-logs',
       reviewMode: false,
       autoFlagKeywords: [],
@@ -56,6 +90,67 @@ function buildDefaultGuildConfig(guildId: string, guildName: string): GuildConfi
       allowReplies: true,
       allowPolls: true,
       maxConfessionLength: 1800,
+    },
+  };
+}
+
+export function applyPresetGuildDefaults(entry: GuildConfigEntry): GuildConfigEntry {
+  if (entry.guildId !== ROBLOXISTAN_GUILD_ID) {
+    return entry;
+  }
+  const resolvedGuildName =
+    entry.guildName && !entry.guildName.startsWith('Server ')
+      ? entry.guildName
+      : ROBLOXISTAN_GUILD_NAME;
+  const currentChannels = entry.settings.channels || [];
+  const hasRealDiscordChannel = currentChannels.some((c) => Boolean(extractChannelDiscordId(c)));
+  let nextChannels = currentChannels;
+  if (currentChannels.length === 0) {
+    nextChannels = [
+      {
+        id: `ch-${ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID}`,
+        discordChannelId: ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID,
+        name: '#confessions',
+        topic: 'Anonymous community confessions. Moderated 24/7 by server staff.',
+        allowImages: true,
+        allowReplies: true,
+      },
+    ];
+  } else if (!hasRealDiscordChannel) {
+    nextChannels = currentChannels.map((c, idx) =>
+      idx === 0
+        ? {
+            ...c,
+            id: `ch-${ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID}`,
+            discordChannelId: ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID,
+          }
+        : c,
+    );
+  }
+  const nextModLogChannelId =
+    entry.settings.modLogChannelId && /^\d{15,22}$/.test(entry.settings.modLogChannelId.trim())
+      ? entry.settings.modLogChannelId.trim()
+      : ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID;
+
+  if (
+    resolvedGuildName === entry.guildName &&
+    entry.settings.guildName === resolvedGuildName &&
+    entry.settings.guildId === ROBLOXISTAN_GUILD_ID &&
+    nextChannels === currentChannels &&
+    entry.settings.modLogChannelId === nextModLogChannelId
+  ) {
+    return entry;
+  }
+
+  return {
+    ...entry,
+    guildName: resolvedGuildName,
+    settings: {
+      ...entry.settings,
+      guildId: ROBLOXISTAN_GUILD_ID,
+      guildName: resolvedGuildName,
+      channels: nextChannels,
+      modLogChannelId: nextModLogChannelId,
     },
   };
 }
@@ -163,11 +258,14 @@ export function ensureGuildRegistered(
   const configs = getNormalizedGuildConfigs(prevState);
   const existing = configs.find((g) => g.guildId === guild.guildId);
   if (existing) {
-    if (guild.guildName && existing.guildName !== guild.guildName) {
+    const withPresets = applyPresetGuildDefaults(existing);
+    const nextGuildName = guild.guildName || withPresets.guildName;
+    const presetChanged = withPresets !== existing || nextGuildName !== existing.guildName;
+    if (presetChanged) {
       const updated: GuildConfigEntry = {
-        ...existing,
-        guildName: guild.guildName,
-        settings: { ...existing.settings, guildName: guild.guildName },
+        ...withPresets,
+        guildName: nextGuildName,
+        settings: { ...withPresets.settings, guildName: nextGuildName },
       };
       return { state: commitGuildEntry(prevState, configs, updated), entry: updated, created: false };
     }
@@ -182,9 +280,84 @@ export function ensureGuildRegistered(
     };
   }
 
-  const createdEntry = buildDefaultGuildConfig(guild.guildId, guild.guildName);
+  const createdEntry = applyPresetGuildDefaults(buildDefaultGuildConfig(guild.guildId, guild.guildName));
   const nextState = commitGuildEntry(prevState, configs, createdEntry);
   return { state: nextState, entry: createdEntry, created: true };
+}
+
+export function syncGuildChannelNames(
+  prevState: BotState,
+  guildId: string,
+  guildName: string | undefined,
+  fetchedChannels: DiscordTextChannelInfo[],
+): { state: BotState; changed: boolean } {
+  if (fetchedChannels.length === 0) {
+    return { state: prevState, changed: false };
+  }
+  const { configs, target } = resolveGuildContext(prevState, guildId, guildName);
+  const baseEntry = applyPresetGuildDefaults(target);
+  const byId = new Map(fetchedChannels.map((c) => [c.id, c]));
+  const byName = new Map(fetchedChannels.map((c) => [c.rawName.toLowerCase(), c]));
+
+  let changed = baseEntry !== target;
+  const nextGuildName = guildName?.trim() || baseEntry.guildName;
+  if (nextGuildName !== baseEntry.guildName) {
+    changed = true;
+  }
+
+  const nextChannels = baseEntry.settings.channels.map((ch) => {
+    const discId = extractChannelDiscordId(ch);
+    const cleanName = ch.name.replace(/^#/, '').toLowerCase();
+    const match = (discId ? byId.get(discId) : undefined) || byName.get(cleanName);
+    if (!match) return ch;
+    const nextName = match.name.startsWith('#') ? match.name : `#${match.rawName}`;
+    const nextTopic = match.topic || ch.topic;
+    if (ch.name !== nextName || ch.discordChannelId !== match.id || ch.topic !== nextTopic) {
+      changed = true;
+      return {
+        ...ch,
+        discordChannelId: match.id,
+        name: nextName,
+        topic: nextTopic,
+      };
+    }
+    return ch;
+  });
+
+  let nextModLogId = baseEntry.settings.modLogChannelId;
+  let nextModLogName = baseEntry.settings.modLogChannelName;
+  const cleanModLogName = nextModLogName.replace(/^#/, '').toLowerCase();
+  const modMatch =
+    (nextModLogId ? byId.get(nextModLogId) : undefined) || byName.get(cleanModLogName);
+  if (modMatch) {
+    const formatted = modMatch.name.startsWith('#') ? modMatch.name : `#${modMatch.rawName}`;
+    if (nextModLogId !== modMatch.id || nextModLogName !== formatted) {
+      nextModLogId = modMatch.id;
+      nextModLogName = formatted;
+      changed = true;
+    }
+  }
+
+  if (!changed) {
+    return { state: prevState, changed: false };
+  }
+
+  const updatedEntry: GuildConfigEntry = {
+    ...baseEntry,
+    guildName: nextGuildName,
+    settings: {
+      ...baseEntry.settings,
+      guildName: nextGuildName,
+      channels: nextChannels,
+      modLogChannelId: nextModLogId,
+      modLogChannelName: nextModLogName,
+    },
+  };
+
+  return {
+    state: commitGuildEntry(prevState, configs, updatedEntry),
+    changed: true,
+  };
 }
 
 export function switchActiveGuild(
