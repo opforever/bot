@@ -291,6 +291,12 @@ test('Discord HTTP Interactions end-to-end: PING, Confess button/modal, Reply bu
         return;
       }
 
+      // Bot joined guilds list
+      if (req.method === 'GET' && reqPath === '/v10/users/@me/guilds') {
+        res.end(JSON.stringify([{ id: TEST_GUILD_ID, name: 'Test Server' }]));
+        return;
+      }
+
       // Recent channel messages (clearPreviousButtons)
       if (req.method === 'GET' && reqPath.endsWith('/messages')) {
         res.end(JSON.stringify([]));
@@ -742,6 +748,27 @@ test('Discord HTTP Interactions end-to-end: PING, Confess button/modal, Reply bu
     const updatedPoll = state.polls.find((p) => p.id === createdPoll.id)!;
     assert.equal(updatedPoll.options[0].votes, 1);
     assert.equal(updatedPoll.voterRecords.length, 1);
+
+    // 12. syncSlashCommands ignores unjoined seed guilds and syncs real joined guilds without Missing Access
+    const seedState = createInitialSeedState();
+    state = {
+      ...state,
+      guildConfigs: [...(seedState.guildConfigs || []), ...(state.guildConfigs || [])],
+    };
+    const syncRes = await bot.syncSlashCommands();
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.scope, 'guild');
+    assert.equal(syncRes.guildCount, 1);
+    assert.ok(syncRes.commandCount >= 11);
+    assert.equal(
+      recordedDiscordRequests.some(
+        (r) =>
+          r.method === 'PUT' &&
+          r.path.includes('/guilds/982410442190233600/commands'),
+      ),
+      false,
+      'Demo seed guild IDs must not be sent PUT commands when not joined',
+    );
   } finally {
     await bot.stop();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));

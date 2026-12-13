@@ -76,6 +76,11 @@ import {
   votePoll,
   type IncomingGuildMemberSnapshot,
 } from './engine.js';
+import {
+  DEFAULT_SEED_GUILD_ID,
+  DEFAULT_TEST_GUILD_ID,
+  ROBLOXISTAN_GUILD_ID,
+} from './seed.js';
 import type {
   BotRuntimeStatus,
   BotState,
@@ -4179,30 +4184,79 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       };
     }
 
+    const joinedGuildIds: string[] = [];
+    if (client.isReady()) {
+      for (const id of client.guilds.cache.keys()) {
+        if (/^\d{15,22}$/.test(id)) joinedGuildIds.push(id);
+      }
+    } else {
+      try {
+        const guilds = (await restClient.get(Routes.userGuilds())) as Array<{ id?: string }>;
+        if (Array.isArray(guilds)) {
+          for (const g of guilds) {
+            if (g?.id && /^\d{15,22}$/.test(g.id)) {
+              joinedGuildIds.push(g.id);
+            }
+          }
+          status.guildCount = Math.max(configuredGuildIds.length, joinedGuildIds.length);
+        }
+      } catch {
+        // ignore if userGuilds lookup fails; fall back to configured/global sync
+      }
+    }
+
+    const demoSeedIds = new Set([
+      DEFAULT_SEED_GUILD_ID,
+      DEFAULT_TEST_GUILD_ID,
+      ROBLOXISTAN_GUILD_ID,
+    ]);
+    const joinedSet = new Set(joinedGuildIds);
+    const configuredSet = new Set(configuredGuildIds);
+
     const stateGuildIds = (callbacks.getState().guildConfigs || [])
       .map((g) => g.guildId)
-      .filter((id) => /^\d{15,22}$/.test(id));
-    const targetGuildIds = Array.from(new Set([...configuredGuildIds, ...stateGuildIds]));
+      .filter(
+        (id) =>
+          /^\d{15,22}$/.test(id) &&
+          (!demoSeedIds.has(id) || joinedSet.has(id) || configuredSet.has(id)),
+      );
+
+    const targetGuildIds = Array.from(
+      new Set([...configuredGuildIds, ...joinedGuildIds, ...stateGuildIds]),
+    );
+
+    const syncedGuildIds: string[] = [];
+    const guildErrors: Array<{ guildId: string; message: string }> = [];
+
+    for (const targetGuildId of targetGuildIds) {
+      try {
+        await restClient.put(Routes.applicationGuildCommands(appId, targetGuildId), {
+          body: SLASH_COMMANDS,
+        });
+        syncedGuildIds.push(targetGuildId);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Slash command registration failed.';
+        guildErrors.push({ guildId: targetGuildId, message });
+        console.warn(
+          `[VeilGuard] Guild slash command registration skipped for ${targetGuildId}: ${message}`,
+        );
+      }
+    }
+
+    if (syncedGuildIds.length > 0) {
+      status.lastSyncAt = new Date().toISOString();
+      console.log(
+        `[VeilGuard] Registered ${SLASH_COMMANDS.length} slash commands for ${syncedGuildIds.length} guild(s)`,
+      );
+      return {
+        ok: true,
+        scope: 'guild',
+        guildCount: syncedGuildIds.length,
+        commandCount: SLASH_COMMANDS.length,
+      };
+    }
 
     try {
-      if (targetGuildIds.length > 0) {
-        for (const targetGuildId of targetGuildIds) {
-          await restClient.put(Routes.applicationGuildCommands(appId, targetGuildId), {
-            body: SLASH_COMMANDS,
-          });
-        }
-        status.lastSyncAt = new Date().toISOString();
-        console.log(
-          `[VeilGuard] Registered ${SLASH_COMMANDS.length} slash commands for ${targetGuildIds.length} guild(s)`,
-        );
-        return {
-          ok: true,
-          scope: 'guild',
-          guildCount: targetGuildIds.length,
-          commandCount: SLASH_COMMANDS.length,
-        };
-      }
-
       await restClient.put(Routes.applicationCommands(appId), { body: SLASH_COMMANDS });
       status.lastSyncAt = new Date().toISOString();
       console.log(`[VeilGuard] Registered ${SLASH_COMMANDS.length} global slash commands`);
@@ -4213,12 +4267,16 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         commandCount: SLASH_COMMANDS.length,
       };
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Slash command registration failed.';
+      const globalMessage = err instanceof Error ? err.message : 'Slash command registration failed.';
+      const firstGuildErr = guildErrors[0];
+      const message = firstGuildErr
+        ? `Missing Access for guild ${firstGuildErr.guildId} (${firstGuildErr.message}). Ensure the bot is in the server with the applications.commands scope.`
+        : globalMessage;
       console.error('[VeilGuard] Slash command registration failed:', err);
       return {
         ok: false,
         scope: targetGuildIds.length > 0 ? 'guild' : 'global',
-        guildCount: targetGuildIds.length,
+        guildCount: 0,
         commandCount: 0,
         error: message,
       };
