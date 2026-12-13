@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { GuildPremiumTier } from 'discord.js';
 import { DEFAULT_SEED_GUILD_ID, DEFAULT_TEST_GUILD_ID, createInitialSeedState } from './seed';
 import type { BotState } from './types';
 import { classifyMediaKind, inferAttachmentFileName } from '../utils/media';
@@ -29,6 +30,17 @@ import {
   updateSettings,
   votePoll,
 } from './engine';
+import {
+  buildAdminAuditPayload,
+  buildCustomPollDurationModal,
+  buildPollAuditPayload,
+  buildPollBuilderComponents,
+  buildPublicConfessionPayload,
+  buildPublicPollPayload,
+  buildReplyAuditPayload,
+  getGuildMaxUploadBytes,
+  prepareMediaForEmbed,
+} from './discordClient';
 
 function createTestFixtureState(): BotState {
   const base = createInitialSeedState();
@@ -822,3 +834,194 @@ test('multi-server (2+ Discord servers) workspaces isolate settings, numbering, 
   assert.equal(sub1.ok, true);
   assert.equal(sub1.data?.number, 107);
 });
+
+test('custom poll duration modal and poll builder serialize cleanly within Discord component limits', () => {
+  const modalJson = buildCustomPollDurationModal('draft-abc').toJSON();
+  assert.equal(modalJson.custom_id, 'submit_poll_dur:draft-abc');
+  assert.equal(modalJson.title, 'Custom Poll Duration');
+  assert.equal(modalJson.components.length, 1);
+
+  const components = buildPollBuilderComponents({
+    id: 'draft-abc',
+    userId: 'member-1',
+    channelId: 'ch-confessions',
+    question: 'Pick a custom duration winner',
+    options: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'],
+    durationKey: 'custom',
+    durationSeconds: 2700,
+    durationLabel: '45 minutes',
+    voteVisibility: 'at_end',
+    createdAtMs: Date.now(),
+  });
+  assert.equal(components.length, 2);
+  const containerJson = components[0].toJSON();
+  const footerJson = components[1].toJSON();
+  assert.ok(Array.isArray(containerJson.components));
+  assert.equal(footerJson.components.length, 2);
+});
+
+test('Discord video/audio payloads avoid text link fields on public embeds and respect guild upload tiers', () => {
+  assert.ok(getGuildMaxUploadBytes(null) > 9.5 * 1024 * 1024);
+  assert.ok(getGuildMaxUploadBytes({ premiumTier: GuildPremiumTier.Tier2 }) >= 48 * 1024 * 1024);
+  assert.ok(getGuildMaxUploadBytes({ premiumTier: GuildPremiumTier.Tier3 }) >= 95 * 1024 * 1024);
+
+  const state = createTestFixtureState();
+  const vidConf = submitConfession(
+    state,
+    {
+      authorId: 'member-1',
+      channelId: 'ch-confessions',
+      content: 'ouuu shii vids work',
+      imageUrl: 'https://cdn.discordapp.com/attachments/1/2/Screenrecorder-2026-10-11-14-26-00-351.mp4',
+      attachmentName: 'Screenrecorder-2026-10-11-14-26-00-351.mp4',
+      attachmentContentType: 'video/mp4',
+    },
+    '2026-12-12T13:00:00.000Z',
+  ).data!;
+
+  // Normal size (e.g. 5 MB) on Tier 0 re-uploads as a native file and does NOT add "Attachment (Video)" field
+  const normalPayload = buildPublicConfessionPayload(vidConf, '', 5 * 1024 * 1024, getGuildMaxUploadBytes(null));
+  assert.equal(normalPayload.mediaKind, 'video');
+  assert.equal(normalPayload.files.length, 1);
+  assert.equal(normalPayload.files[0].name, 'Screenrecorder-2026-10-11-14-26-00-351.mp4');
+  assert.equal(
+    (normalPayload.embed.data.fields || []).some((f) => f.name.includes('Attachment')),
+    false,
+  );
+
+  // Oversized 25 MB video on Tier 0 skips file re-upload, still avoids "Attachment (Video)" field, and sets fallbackUrl for raw unfurl
+  const tier0LargePayload = buildPublicConfessionPayload(vidConf, '', 25 * 1024 * 1024, getGuildMaxUploadBytes(null));
+  assert.equal(tier0LargePayload.mediaKind, 'video');
+  assert.equal(tier0LargePayload.files.length, 0);
+  assert.equal(tier0LargePayload.fallbackUrl, vidConf.imageUrl);
+  assert.equal(
+    (tier0LargePayload.embed.data.fields || []).some((f) => f.name.includes('Attachment')),
+    false,
+  );
+
+  // Same 25 MB video on Tier 2 re-uploads natively
+  const tier2LargePayload = buildPublicConfessionPayload(
+    vidConf,
+    '',
+    25 * 1024 * 1024,
+    getGuildMaxUploadBytes({ premiumTier: GuildPremiumTier.Tier2 }),
+  );
+  assert.equal(tier2LargePayload.files.length, 1);
+
+  // Audit embed keeps attachment link field for staff inspection
+  const auditPayload = buildAdminAuditPayload(vidConf);
+  assert.equal(
+    (auditPayload.embed.data.fields || []).some((f) => f.name === 'Attachment (Video)'),
+    true,
+  );
+
+  // Poll video payload also omits Attachment (Video) link field in public embed
+  const poll = createPoll(
+    state,
+    {
+      channelId: 'ch-confessions',
+      question: 'Rate this video',
+      options: ['Great', 'Okay'],
+      imageUrl: 'https://cdn.example.com/demo.mp4',
+      attachmentName: 'demo.mp4',
+      attachmentContentType: 'video/mp4',
+      authorId: 'member-1',
+    },
+    '2026-12-12T13:05:00.000Z',
+  ).data!;
+  const publicPoll = buildPublicPollPayload(poll, 2 * 1024 * 1024);
+  assert.equal(publicPoll.files.length, 1);
+  assert.equal(
+    (publicPoll.embed.data.fields || []).some((f) => f.name.includes('Attachment')),
+    false,
+  );
+  assert.equal(prepareMediaForEmbed(publicPoll.embed, { url: 'https://cdn.example.com/pic.png' }).mediaKind, 'image');
+});
+
+test('polls and replies emit unmasked Discord audit payloads and moderation logs including auto-blocks', () => {
+  let state = updateSettings(
+    createTestFixtureState(),
+    { autoBlockKeywords: ['badword'], autoFlagKeywords: ['suspect'], cooldownSeconds: 0 },
+    'admin-1',
+  ).state;
+
+  // Auto-blocked reply logs unmasked offender and increments warnings
+  const blockedReply = submitReply(
+    state,
+    {
+      confessionId: 'conf-104',
+      authorId: 'member-3',
+      content: 'Reply containing badword inside',
+    },
+    '2026-12-12T14:00:00.000Z',
+  );
+  assert.equal(blockedReply.ok, false);
+  assert.equal(blockedReply.code, 'BLOCKED_WORD');
+  assert.equal(blockedReply.state.moderationLogs[0].action, 'auto_blocked');
+  assert.equal(blockedReply.state.moderationLogs[0].targetUsername, 'offender_user');
+  const warnedMember = blockedReply.state.members.find((m) => m.id === 'member-3')!;
+  assert.equal(warnedMember.warningCount, 3);
+
+  state = blockedReply.state;
+
+  // Flagged reply logs reply_submitted with flagged notice and produces unmasked Discord audit payload
+  const flaggedReplyRes = submitReply(
+    state,
+    {
+      confessionId: 'conf-104',
+      authorId: 'member-2',
+      content: 'This suspect reply should be logged.',
+      imageUrl: 'https://cdn.example.com/reply.mp4',
+      attachmentName: 'reply.mp4',
+      attachmentContentType: 'video/mp4',
+      source: 'discord',
+    },
+    '2026-12-12T14:01:00.000Z',
+  );
+  assert.equal(flaggedReplyRes.ok, true);
+  assert.equal(flaggedReplyRes.state.moderationLogs[0].action, 'reply_submitted');
+  assert.equal(flaggedReplyRes.state.moderationLogs[0].targetUsername, 'member_two');
+  assert.ok(flaggedReplyRes.state.moderationLogs[0].summary.includes('flagged: suspect'));
+
+  const targetConf = flaggedReplyRes.state.confessions.find((c) => c.id === 'conf-104')!;
+  const member2 = flaggedReplyRes.state.members.find((m) => m.id === 'member-2')!;
+  const replyAudit = buildReplyAuditPayload(flaggedReplyRes.data!, targetConf, member2);
+  const replyFieldNames = (replyAudit.embed.data.fields || []).map((f) => f.name);
+  assert.equal(replyAudit.embed.data.title, 'Admin Audit Log · Reply to Confession #104');
+  assert.ok(replyFieldNames.includes('Author Username'));
+  assert.ok(replyFieldNames.includes('Author User ID'));
+  assert.ok(replyFieldNames.includes('Parent Confession'));
+  assert.ok(replyFieldNames.includes('Attachment (Video)'));
+  assert.equal(replyAudit.embed.data.fields?.find((f) => f.name === 'Author Username')?.value, '@member_two');
+
+  // Poll creation logs poll_created and produces unmasked Discord audit payload
+  const pollRes = createPoll(
+    flaggedReplyRes.state,
+    {
+      channelId: 'ch-confessions',
+      question: 'Whose better',
+      options: ['Option A', 'Option B'],
+      requireExplicitOptions: true,
+      durationSeconds: 2700,
+      durationLabel: '45 minutes',
+      voteVisibility: 'at_end',
+      authorId: 'member-1',
+      source: 'discord',
+    },
+    '2026-12-12T14:02:00.000Z',
+  );
+  assert.equal(pollRes.ok, true);
+  assert.equal(pollRes.state.moderationLogs[0].action, 'poll_created');
+  assert.equal(pollRes.state.moderationLogs[0].targetUsername, 'member_one');
+
+  const member1 = pollRes.state.members.find((m) => m.id === 'member-1')!;
+  const pollAudit = buildPollAuditPayload(pollRes.data!, member1);
+  const pollFieldNames = (pollAudit.embed.data.fields || []).map((f) => f.name);
+  assert.equal(pollAudit.embed.data.title, `Admin Audit Log · Poll #${pollRes.data!.number}`);
+  assert.ok(pollFieldNames.includes('Author Username'));
+  assert.ok(pollFieldNames.includes('Author User ID'));
+  assert.ok(pollFieldNames.includes('Duration'));
+  assert.ok(pollFieldNames.includes('Vote Visibility'));
+  assert.equal(pollAudit.embed.data.fields?.find((f) => f.name === 'Author Username')?.value, '@member_one');
+});
+

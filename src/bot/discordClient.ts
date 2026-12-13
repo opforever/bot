@@ -1,6 +1,7 @@
 import dns from 'node:dns';
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   ChannelType,
@@ -9,6 +10,7 @@ import {
   EmbedBuilder,
   FileUploadBuilder,
   GatewayIntentBits,
+  GuildPremiumTier,
   LabelBuilder,
   MessageFlags,
   ModalBuilder,
@@ -27,6 +29,7 @@ import {
   type ChatInputCommandInteraction,
   type Guild,
   type InteractionUpdateOptions,
+  type Message,
   type TextChannel,
   type ThreadChannel,
 } from 'discord.js';
@@ -42,7 +45,7 @@ import {
   parseCustomPollDuration,
   shouldRevealPollVotes,
 } from '../utils/poll';
-import { classifyMediaKind, inferAttachmentFileName } from '../utils/media';
+import { classifyMediaKind, inferAttachmentFileName, type MediaKind } from '../utils/media';
 import {
   banMemberFromConfessions,
   createPoll,
@@ -60,7 +63,15 @@ import {
   updateSettings,
   votePoll,
 } from './engine';
-import type { BotRuntimeStatus, BotState, Confession, Poll, PollVoteVisibility } from './types';
+import type {
+  BotRuntimeStatus,
+  BotState,
+  Confession,
+  ConfessionReply,
+  GuildMember,
+  Poll,
+  PollVoteVisibility,
+} from './types';
 
 export interface DiscordBridgeCallbacks {
   getState: () => BotState;
@@ -271,27 +282,41 @@ const SLASH_COMMANDS = [
     ),
 ].map((cmd) => cmd.toJSON());
 
-type DiscordMediaAttachment = {
+export type DiscordMediaAttachment = {
   attachment: string;
   name: string;
 };
 
-const MAX_DISCORD_REUPLOAD_BYTES = 9.5 * 1024 * 1024;
+const TIER_0_MAX_UPLOAD_BYTES = 9.9 * 1024 * 1024;
+const TIER_2_MAX_UPLOAD_BYTES = 49 * 1024 * 1024;
+const TIER_3_MAX_UPLOAD_BYTES = 98 * 1024 * 1024;
 
-function prepareMediaForEmbed(
+export function getGuildMaxUploadBytes(guild?: Pick<Guild, 'premiumTier'> | null): number {
+  if (guild?.premiumTier === GuildPremiumTier.Tier3) return TIER_3_MAX_UPLOAD_BYTES;
+  if (guild?.premiumTier === GuildPremiumTier.Tier2) return TIER_2_MAX_UPLOAD_BYTES;
+  return TIER_0_MAX_UPLOAD_BYTES;
+}
+
+export function prepareMediaForEmbed(
   embed: EmbedBuilder,
   media: {
     url?: string;
     contentType?: string;
     fileName?: string;
     sizeBytes?: number;
+    maxUploadBytes?: number;
   },
   options?: { includeAttachmentField?: boolean },
-): { files: DiscordMediaAttachment[]; fallbackUrl?: string; fileName?: string } {
+): {
+  files: DiscordMediaAttachment[];
+  fallbackUrl?: string;
+  fileName?: string;
+  mediaKind?: MediaKind;
+} {
   const url = media.url?.trim();
   if (!url) return { files: [] };
 
-  const kind = classifyMediaKind(url, media.contentType, media.fileName);
+  const kind = classifyMediaKind(url, media.contentType, media.fileName) || 'file';
   const fileName = inferAttachmentFileName(url, media.fileName, kind);
 
   if (kind === 'image') {
@@ -299,12 +324,15 @@ function prepareMediaForEmbed(
     if (options?.includeAttachmentField) {
       embed.addFields({ name: 'Attachment (Image)', value: `[${fileName}](${url})`, inline: true });
     }
-    return { files: [], fileName };
+    return { files: [], fileName, mediaKind: kind };
   }
 
+  const maxBytes = media.maxUploadBytes ?? TIER_0_MAX_UPLOAD_BYTES;
   const label = kind === 'video' ? 'Video' : kind === 'audio' ? 'Audio' : 'File';
-  const canReupload = media.sizeBytes === undefined || media.sizeBytes <= MAX_DISCORD_REUPLOAD_BYTES;
-  if (options?.includeAttachmentField || !canReupload) {
+  const canReupload = media.sizeBytes === undefined || media.sizeBytes <= maxBytes;
+  if (options?.includeAttachmentField) {
+    embed.addFields({ name: `Attachment (${label})`, value: `[${fileName}](${url})`, inline: true });
+  } else if (!canReupload && kind === 'file') {
     embed.addFields({ name: `Attachment (${label})`, value: `[${fileName}](${url})`, inline: true });
   }
 
@@ -312,14 +340,85 @@ function prepareMediaForEmbed(
     files: canReupload ? [{ attachment: url, name: fileName }] : [],
     fallbackUrl: url,
     fileName,
+    mediaKind: kind,
+  };
+}
+
+async function resolveAttachmentBuilders(
+  files: DiscordMediaAttachment[] | undefined,
+  maxBytes: number,
+): Promise<{ attachments: AttachmentBuilder[]; oversized: boolean }> {
+  if (!files || files.length === 0) {
+    return { attachments: [], oversized: false };
+  }
+  const attachments: AttachmentBuilder[] = [];
+  for (const file of files) {
+    const res = await fetch(file.attachment, { signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) {
+      throw new Error(`Attachment fetch failed with HTTP ${res.status}`);
+    }
+    const contentLengthHeader = res.headers.get('content-length');
+    if (contentLengthHeader) {
+      const len = Number.parseInt(contentLengthHeader, 10);
+      if (Number.isFinite(len) && len > maxBytes) {
+        return { attachments: [], oversized: true };
+      }
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength === 0) {
+      throw new Error('Attachment fetch returned empty body');
+    }
+    if (buf.byteLength > maxBytes) {
+      return { attachments: [], oversized: true };
+    }
+    attachments.push(new AttachmentBuilder(buf, { name: file.name }));
+  }
+  return { attachments, oversized: false };
+}
+
+function buildFallbackMediaMessage(payload: {
+  embeds: EmbedBuilder[];
+  components?: ActionRowBuilder<ButtonBuilder>[];
+  fallbackUrl?: string;
+  fileName?: string;
+  mediaKind?: MediaKind;
+}): {
+  content?: string;
+  embeds: EmbedBuilder[];
+  components?: ActionRowBuilder<ButtonBuilder>[];
+} {
+  if (payload.fallbackUrl && (payload.mediaKind === 'video' || payload.mediaKind === 'audio')) {
+    return {
+      content: payload.fallbackUrl,
+      embeds: payload.embeds,
+      components: payload.components,
+    };
+  }
+  const primaryEmbed = payload.embeds[0];
+  if (primaryEmbed && payload.fallbackUrl) {
+    const hasAttachmentField = (primaryEmbed.data.fields || []).some((f) =>
+      f.name.startsWith('Attachment'),
+    );
+    if (!hasAttachmentField) {
+      primaryEmbed.addFields({
+        name: 'Attachment',
+        value: `[${payload.fileName || 'Open media'}](${payload.fallbackUrl})`,
+        inline: false,
+      });
+    }
+  }
+  return {
+    embeds: payload.embeds,
+    components: payload.components,
   };
 }
 
 async function sendChannelMessageWithMedia<T>(
   sender: (payload: {
+    content?: string;
     embeds: EmbedBuilder[];
     components?: ActionRowBuilder<ButtonBuilder>[];
-    files?: DiscordMediaAttachment[];
+    files?: AttachmentBuilder[];
   }) => Promise<T>,
   payload: {
     embeds: EmbedBuilder[];
@@ -327,48 +426,48 @@ async function sendChannelMessageWithMedia<T>(
     files?: DiscordMediaAttachment[];
     fallbackUrl?: string;
     fileName?: string;
+    mediaKind?: MediaKind;
+    maxUploadBytes?: number;
   },
 ): Promise<T> {
-  try {
+  const maxBytes = payload.maxUploadBytes ?? TIER_0_MAX_UPLOAD_BYTES;
+  if (!payload.files || payload.files.length === 0) {
+    if (payload.fallbackUrl && (payload.mediaKind === 'video' || payload.mediaKind === 'audio')) {
+      return await sender(buildFallbackMediaMessage(payload));
+    }
     return await sender({
       embeds: payload.embeds,
       components: payload.components,
-      ...(payload.files && payload.files.length > 0 ? { files: payload.files } : {}),
+    });
+  }
+
+  try {
+    const resolved = await resolveAttachmentBuilders(payload.files, maxBytes);
+    if (resolved.oversized || resolved.attachments.length === 0) {
+      return await sender(buildFallbackMediaMessage(payload));
+    }
+    return await sender({
+      embeds: payload.embeds,
+      components: payload.components,
+      files: resolved.attachments,
     });
   } catch (err) {
-    if (payload.files && payload.files.length > 0) {
-      console.warn('[VeilGuard] Attachment upload failed, retrying with direct media link:', err);
-      const primaryEmbed = payload.embeds[0];
-      if (primaryEmbed && payload.fallbackUrl) {
-        const hasAttachmentField = (primaryEmbed.data.fields || []).some((f) =>
-          f.name.startsWith('Attachment'),
-        );
-        if (!hasAttachmentField) {
-          primaryEmbed.addFields({
-            name: 'Attachment',
-            value: `[${payload.fileName || 'Open media'}](${payload.fallbackUrl})`,
-            inline: false,
-          });
-        }
-      }
-      return await sender({
-        embeds: payload.embeds,
-        components: payload.components,
-      });
-    }
-    throw err;
+    console.warn('[VeilGuard] Attachment upload failed, retrying with direct media link:', err);
+    return await sender(buildFallbackMediaMessage(payload));
   }
 }
 
-function buildPublicConfessionPayload(
+export function buildPublicConfessionPayload(
   confession: Confession,
   footerText: string,
   sizeBytes?: number,
+  maxUploadBytes?: number,
 ): {
   embed: EmbedBuilder;
   files: DiscordMediaAttachment[];
   fallbackUrl?: string;
   fileName?: string;
+  mediaKind?: MediaKind;
 } {
   const colorNum = Number.parseInt(confession.embedColor.replace('#', ''), 16);
   const trimmedBody = confession.content.trim();
@@ -385,6 +484,7 @@ function buildPublicConfessionPayload(
     contentType: confession.attachmentContentType,
     fileName: confession.attachmentName,
     sizeBytes,
+    maxUploadBytes,
   });
   return { embed, ...media };
 }
@@ -406,14 +506,16 @@ function buildConfessionActionRow(confessionId: string): ActionRowBuilder<Button
   );
 }
 
-function buildPublicPollPayload(
+export function buildPublicPollPayload(
   poll: Poll,
   sizeBytes?: number,
+  maxUploadBytes?: number,
 ): {
   embed: EmbedBuilder;
   files: DiscordMediaAttachment[];
   fallbackUrl?: string;
   fileName?: string;
+  mediaKind?: MediaKind;
 } {
   const totalVotes = poll.options.reduce((sum, o) => sum + o.votes, 0);
   const revealVotes = shouldRevealPollVotes(poll);
@@ -456,6 +558,7 @@ function buildPublicPollPayload(
     contentType: poll.attachmentContentType,
     fileName: poll.attachmentName,
     sizeBytes,
+    maxUploadBytes,
   });
   return { embed, ...media };
 }
@@ -485,7 +588,25 @@ function buildPollButtons(poll: Poll): ActionRowBuilder<ButtonBuilder>[] {
   return rows;
 }
 
-function buildPollBuilderComponents(draft: PendingPollDraft) {
+export function buildCustomPollDurationModal(draftId: string): ModalBuilder {
+  return new ModalBuilder()
+    .setCustomId(`submit_poll_dur:${draftId}`)
+    .setTitle('Custom Poll Duration')
+    .addLabelComponents(
+      new LabelBuilder()
+        .setLabel('Custom Duration (e.g. 45m, 12h, 2d)')
+        .setDescription('Enter a number with m/h/d or minutes (1m to 30d).')
+        .setTextInputComponent(
+          new TextInputBuilder()
+            .setCustomId('custom_poll_duration')
+            .setStyle(TextInputStyle.Short)
+            .setRequired(true)
+            .setPlaceholder('Ex: 45m, 12h, 2d'),
+        ),
+    );
+}
+
+export function buildPollBuilderComponents(draft: PendingPollDraft) {
   const parsedHex = parseCustomEmbedColor(draft.customColor);
   const accentColor = parsedHex ? Number.parseInt(parsedHex.replace('#', ''), 16) : 0x5865f2;
   const atMaxOptions = draft.options.length >= MAX_POLL_OPTIONS;
@@ -587,14 +708,16 @@ function buildPollBuilderComponents(draft: PendingPollDraft) {
   return [container, footerRow];
 }
 
-function buildAdminAuditPayload(
+export function buildAdminAuditPayload(
   confession: Confession,
   sizeBytes?: number,
+  maxUploadBytes?: number,
 ): {
   embed: EmbedBuilder;
   files: DiscordMediaAttachment[];
   fallbackUrl?: string;
   fileName?: string;
+  mediaKind?: MediaKind;
 } {
   const flagLine =
     confession.flaggedKeywords.length > 0
@@ -628,6 +751,122 @@ function buildAdminAuditPayload(
       contentType: confession.attachmentContentType,
       fileName: confession.attachmentName,
       sizeBytes,
+      maxUploadBytes,
+    },
+    { includeAttachmentField: true },
+  );
+
+  return { embed, ...media };
+}
+
+export function buildReplyAuditPayload(
+  reply: ConfessionReply,
+  targetConf: Confession,
+  authorMember?: Pick<GuildMember, 'accountCreatedAt' | 'joinedAt'> | null,
+  sizeBytes?: number,
+  maxUploadBytes?: number,
+): {
+  embed: EmbedBuilder;
+  files: DiscordMediaAttachment[];
+  fallbackUrl?: string;
+  fileName?: string;
+  mediaKind?: MediaKind;
+} {
+  const flagLine =
+    reply.flaggedKeywords.length > 0
+      ? `\n\n**Flagged Keywords:** ${reply.flaggedKeywords.join(', ')}`
+      : '';
+  const bodyDisplay = reply.content.trim()
+    ? `"${reply.content.slice(0, 1200)}"`
+    : '*Media-only reply*';
+  const embed = new EmbedBuilder()
+    .setColor(reply.flaggedKeywords.length > 0 ? 0xd97706 : 0x0f172a)
+    .setTitle(`Admin Audit Log · Reply to Confession #${targetConf.number}`)
+    .setDescription(`${bodyDisplay}${flagLine}`)
+    .addFields(
+      { name: 'Author Username', value: `@${reply.authorUsername}`, inline: true },
+      { name: 'Author User ID', value: `\`${reply.authorId}\``, inline: true },
+      { name: 'Target Channel', value: targetConf.channelName, inline: true },
+      { name: 'Parent Confession', value: `#${targetConf.number}`, inline: true },
+      {
+        name: 'Account Created',
+        value: authorMember?.accountCreatedAt?.slice(0, 10) || 'Unknown',
+        inline: true,
+      },
+      {
+        name: 'Server Joined',
+        value: authorMember?.joinedAt?.slice(0, 10) || 'Unknown',
+        inline: true,
+      },
+    )
+    .setTimestamp(new Date(reply.createdAt));
+
+  const media = prepareMediaForEmbed(
+    embed,
+    {
+      url: reply.imageUrl,
+      contentType: reply.attachmentContentType,
+      fileName: reply.attachmentName,
+      sizeBytes,
+      maxUploadBytes,
+    },
+    { includeAttachmentField: true },
+  );
+
+  return { embed, ...media };
+}
+
+export function buildPollAuditPayload(
+  poll: Poll,
+  authorMember?: Pick<GuildMember, 'accountCreatedAt' | 'joinedAt'> | null,
+  sizeBytes?: number,
+  maxUploadBytes?: number,
+): {
+  embed: EmbedBuilder;
+  files: DiscordMediaAttachment[];
+  fallbackUrl?: string;
+  fileName?: string;
+  mediaKind?: MediaKind;
+} {
+  const optionsSummary = poll.options
+    .map((o, idx) => `${idx + 1}. ${o.label}`)
+    .join('\n')
+    .slice(0, 900);
+  const embed = new EmbedBuilder()
+    .setColor(0x0f172a)
+    .setTitle(`Admin Audit Log · Poll #${poll.number}`)
+    .setDescription(`**${poll.question}**\n\n${optionsSummary}`)
+    .addFields(
+      { name: 'Author Username', value: `@${poll.authorUsername}`, inline: true },
+      { name: 'Author User ID', value: `\`${poll.authorId}\``, inline: true },
+      { name: 'Target Channel', value: poll.channelName, inline: true },
+      { name: 'Duration', value: poll.durationLabel || '1 day', inline: true },
+      {
+        name: 'Vote Visibility',
+        value: poll.voteVisibility === 'at_end' ? 'Reveal at end' : 'Show during poll',
+        inline: true,
+      },
+      {
+        name: 'Account Created',
+        value: authorMember?.accountCreatedAt?.slice(0, 10) || 'Unknown',
+        inline: true,
+      },
+      {
+        name: 'Server Joined',
+        value: authorMember?.joinedAt?.slice(0, 10) || 'Unknown',
+        inline: true,
+      },
+    )
+    .setTimestamp(new Date(poll.createdAt));
+
+  const media = prepareMediaForEmbed(
+    embed,
+    {
+      url: poll.imageUrl,
+      contentType: poll.attachmentContentType,
+      fileName: poll.attachmentName,
+      sizeBytes,
+      maxUploadBytes,
     },
     { includeAttachmentField: true },
   );
@@ -975,16 +1214,140 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           .setLabel('Remove Member from Server')
           .setStyle(ButtonStyle.Danger),
       );
-      const auditPayload = buildAdminAuditPayload(confession, sizeBytes);
+      const maxUploadBytes = getGuildMaxUploadBytes(guild);
+      const auditPayload = buildAdminAuditPayload(confession, sizeBytes, maxUploadBytes);
+      const sentAudit = await sendChannelMessageWithMedia<Message>(
+        (msgPayload) => logChannel.send(msgPayload),
+        {
+          embeds: [auditPayload.embed],
+          components: [row],
+          files: auditPayload.files,
+          fallbackUrl: auditPayload.fallbackUrl,
+          fileName: auditPayload.fileName,
+          mediaKind: auditPayload.mediaKind,
+          maxUploadBytes,
+        },
+      );
+      const persistedAttachmentUrl = sentAudit?.attachments?.first()?.url;
+      if (confession.status === 'pending' && persistedAttachmentUrl) {
+        const latest = callbacks.getState();
+        callbacks.setState({
+          ...latest,
+          confessions: latest.confessions.map((c) =>
+            c.id === confession.id ? { ...c, imageUrl: persistedAttachmentUrl } : c,
+          ),
+        });
+      }
+    } catch (err) {
+      console.error('[VeilGuard] Failed sending mod audit log embed:', err);
+    }
+  }
+
+  async function sendReplyAuditLog(
+    reply: ConfessionReply,
+    targetConf: Confession,
+    guildOverride?: Guild | null,
+    sizeBytes?: number,
+  ) {
+    try {
+      const state = callbacks.getState();
+      const guild = guildOverride || (await resolveDiscordGuild(reply.guildId || targetConf.guildId));
+      if (!guild) return;
+      const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
+      const logChannel = await resolveGuildTextChannel(guild, undefined, guildSettings.modLogChannelName);
+      if (!logChannel) return;
+
+      const authorMember = state.members.find((m) => m.id === reply.authorId);
+      const maxUploadBytes = getGuildMaxUploadBytes(guild);
+      const auditPayload = buildReplyAuditPayload(
+        reply,
+        targetConf,
+        authorMember,
+        sizeBytes,
+        maxUploadBytes,
+      );
+      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`remove_reply_author:${reply.id}`)
+          .setLabel('Remove Member from Server')
+          .setStyle(ButtonStyle.Danger),
+      );
       await sendChannelMessageWithMedia((msgPayload) => logChannel.send(msgPayload), {
         embeds: [auditPayload.embed],
         components: [row],
         files: auditPayload.files,
         fallbackUrl: auditPayload.fallbackUrl,
         fileName: auditPayload.fileName,
+        mediaKind: auditPayload.mediaKind,
+        maxUploadBytes,
       });
     } catch (err) {
-      console.error('[VeilGuard] Failed sending mod audit log embed:', err);
+      console.error('[VeilGuard] Failed sending reply mod audit log embed:', err);
+    }
+  }
+
+  async function sendPollAuditLog(
+    poll: Poll,
+    guildOverride?: Guild | null,
+    sizeBytes?: number,
+  ) {
+    try {
+      const state = callbacks.getState();
+      const guild = guildOverride || (await resolveDiscordGuild(poll.guildId));
+      if (!guild) return;
+      const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
+      const logChannel = await resolveGuildTextChannel(guild, undefined, guildSettings.modLogChannelName);
+      if (!logChannel) return;
+
+      const authorMember = state.members.find((m) => m.id === poll.authorId);
+      const maxUploadBytes = getGuildMaxUploadBytes(guild);
+      const auditPayload = buildPollAuditPayload(poll, authorMember, sizeBytes, maxUploadBytes);
+      const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`remove_poll_author:${poll.id}`)
+          .setLabel('Remove Member from Server')
+          .setStyle(ButtonStyle.Danger),
+      );
+      await sendChannelMessageWithMedia((msgPayload) => logChannel.send(msgPayload), {
+        embeds: [auditPayload.embed],
+        components: [row],
+        files: auditPayload.files,
+        fallbackUrl: auditPayload.fallbackUrl,
+        fileName: auditPayload.fileName,
+        mediaKind: auditPayload.mediaKind,
+        maxUploadBytes,
+      });
+    } catch (err) {
+      console.error('[VeilGuard] Failed sending poll mod audit log embed:', err);
+    }
+  }
+
+  async function sendAutoBlockedAuditLog(
+    guild: Guild,
+    user: { id: string; username: string },
+    kind: 'confession' | 'reply',
+    content: string,
+    errorReason?: string,
+  ) {
+    try {
+      const state = callbacks.getState();
+      const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
+      const logChannel = await resolveGuildTextChannel(guild, undefined, guildSettings.modLogChannelName);
+      if (!logChannel) return;
+
+      const embed = new EmbedBuilder()
+        .setColor(0xdc2626)
+        .setTitle(`Auto-Blocked ${kind === 'reply' ? 'Reply' : 'Confession'} Attempt`)
+        .setDescription(content.trim() ? `"${content.trim().slice(0, 1200)}"` : '*No text*')
+        .addFields(
+          { name: 'Author Username', value: `@${user.username}`, inline: true },
+          { name: 'Author User ID', value: `\`${user.id}\``, inline: true },
+          { name: 'Reason', value: errorReason || 'Matched auto-block keyword', inline: false },
+        )
+        .setTimestamp(new Date());
+      await logChannel.send({ embeds: [embed] });
+    } catch (err) {
+      console.error('[VeilGuard] Failed sending auto-blocked audit log embed:', err);
     }
   }
 
@@ -1008,10 +1371,12 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       if (!targetChannel) return {};
 
       return await withChannelLock(targetChannel.id, async () => {
+        const maxUploadBytes = getGuildMaxUploadBytes(guild);
         const publicPayload = buildPublicConfessionPayload(
           confession,
           guildSettings.footerText,
           sizeBytes,
+          maxUploadBytes,
         );
         const sent = await sendChannelMessageWithMedia((msgPayload) => targetChannel.send(msgPayload), {
           embeds: [publicPayload.embed],
@@ -1019,6 +1384,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           files: publicPayload.files,
           fallbackUrl: publicPayload.fallbackUrl,
           fileName: publicPayload.fileName,
+          mediaKind: publicPayload.mediaKind,
+          maxUploadBytes,
         });
 
         const latest = callbacks.getState();
@@ -1049,13 +1416,16 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     try {
       const targetChannel = await resolveGuildTextChannel(guild, discordChannelId, poll.channelName);
       if (!targetChannel) return {};
-      const pollPayload = buildPublicPollPayload(poll, sizeBytes);
+      const maxUploadBytes = getGuildMaxUploadBytes(guild);
+      const pollPayload = buildPublicPollPayload(poll, sizeBytes, maxUploadBytes);
       const sent = await sendChannelMessageWithMedia((msgPayload) => targetChannel.send(msgPayload), {
         embeds: [pollPayload.embed],
         components: buildPollButtons(poll),
         files: pollPayload.files,
         fallbackUrl: pollPayload.fallbackUrl,
         fileName: pollPayload.fileName,
+        mediaKind: pollPayload.mediaKind,
+        maxUploadBytes,
       });
 
       const latest = callbacks.getState();
@@ -1077,7 +1447,13 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     replyEmbed: EmbedBuilder,
     guild: Guild,
     interactionChannel?: TextChannel | null,
-    media?: { files?: DiscordMediaAttachment[]; fallbackUrl?: string; fileName?: string },
+    media?: {
+      files?: DiscordMediaAttachment[];
+      fallbackUrl?: string;
+      fileName?: string;
+      mediaKind?: MediaKind;
+      maxUploadBytes?: number;
+    },
   ): Promise<{ ok: boolean; error?: string }> {
     try {
       const pubChannel =
@@ -1155,6 +1531,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         files: media?.files,
         fallbackUrl: media?.fallbackUrl,
         fileName: media?.fileName,
+        mediaKind: media?.mediaKind,
+        maxUploadBytes: media?.maxUploadBytes ?? getGuildMaxUploadBytes(guild),
       });
       return { ok: true };
     } catch (err) {
@@ -1361,6 +1739,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         );
         callbacks.setState(res.state);
         if (!res.ok || !res.data) {
+          if (res.code === 'BLOCKED_WORD') {
+            await sendAutoBlockedAuditLog(interaction.guild, interaction.user, 'confession', message, res.error);
+          }
           await safeRespond(interaction, { content: res.error || 'Could not submit confession.', ephemeral: true });
           return;
         }
@@ -1428,6 +1809,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         );
         callbacks.setState(res.state);
         if (!res.ok || !res.data) {
+          if (res.code === 'BLOCKED_WORD') {
+            await sendAutoBlockedAuditLog(interaction.guild, interaction.user, 'reply', message, res.error);
+          }
           await safeRespond(interaction, { content: res.error || 'Unable to post reply.', ephemeral: true });
           return;
         }
@@ -1440,11 +1824,13 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           .setColor(Number.isNaN(col) ? 0x5865f2 : col)
           .setTitle(`Anonymous Reply to #${confNum}`)
           .setDescription(replyBodyDisplay);
+        const maxUploadBytes = getGuildMaxUploadBytes(interaction.guild);
         const replyMedia = prepareMediaForEmbed(replyEmbed, {
           url: res.data.imageUrl,
           contentType: res.data.attachmentContentType,
           fileName: res.data.attachmentName,
           sizeBytes: attachment?.size,
+          maxUploadBytes,
         });
 
         const fallbackChannel =
@@ -1459,42 +1845,10 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           replyEmbed,
           interaction.guild,
           fallbackChannel,
-          replyMedia,
+          { ...replyMedia, maxUploadBytes },
         );
 
-        const guildSettings = resolveGuildContext(res.state, interaction.guild.id).target.settings;
-        const logChannel = await resolveGuildTextChannel(
-          interaction.guild,
-          undefined,
-          guildSettings.modLogChannelName,
-        );
-        if (logChannel) {
-          const auditReplyEmbed = new EmbedBuilder()
-            .setColor(0x0f172a)
-            .setTitle(`Admin Audit · Thread Reply to Confession #${confNum}`)
-            .setDescription(replyBodyDisplay)
-            .addFields(
-              { name: 'Author', value: `@${interaction.user.username}`, inline: true },
-              { name: 'Author ID', value: `\`${interaction.user.id}\``, inline: true },
-            )
-            .setTimestamp(new Date(nowIso));
-          const auditMedia = prepareMediaForEmbed(
-            auditReplyEmbed,
-            {
-              url: res.data.imageUrl,
-              contentType: res.data.attachmentContentType,
-              fileName: res.data.attachmentName,
-              sizeBytes: attachment?.size,
-            },
-            { includeAttachmentField: true },
-          );
-          await sendChannelMessageWithMedia((msgPayload) => logChannel.send(msgPayload), {
-            embeds: [auditReplyEmbed],
-            files: auditMedia.files,
-            fallbackUrl: auditMedia.fallbackUrl,
-            fileName: auditMedia.fileName,
-          }).catch(() => undefined);
-        }
+        await sendReplyAuditLog(res.data, targetConf, interaction.guild, attachment?.size);
 
         await safeRespond(interaction, {
           content: threadResult.ok
@@ -1594,6 +1948,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         );
         callbacks.setState(res.state);
         if (res.ok && res.data) {
+          await sendPollAuditLog(res.data, interaction.guild, attachment?.size);
           await postPollToDiscordChannel(
             res.data,
             interaction.guild,
@@ -1714,10 +2069,26 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           await interaction.reply({ content: `Confession #${confNum} not found in this server.`, ephemeral: true });
           return;
         }
-        const auditPayload = buildAdminAuditPayload(targetConf);
-        await safeRespond(interaction, {
+        const auditPayload = buildAdminAuditPayload(
+          targetConf,
+          undefined,
+          getGuildMaxUploadBytes(interaction.guild),
+        );
+        const confReplies = currentState.replies.filter((r) => r.confessionId === targetConf.id);
+        if (confReplies.length > 0) {
+          const replySummary = confReplies
+            .slice(0, 6)
+            .map((r) => `• @${r.authorUsername} (\`${r.authorId}\`): ${r.content ? `"${r.content.slice(0, 80)}"` : '[Media]'}`)
+            .join('\n')
+            .slice(0, 1000);
+          auditPayload.embed.addFields({
+            name: `Thread Replies (${confReplies.length})`,
+            value: replySummary,
+            inline: false,
+          });
+        }
+        await interaction.reply({
           embeds: [auditPayload.embed],
-          files: auditPayload.files,
           ephemeral: true,
         });
         return;
@@ -1894,21 +2265,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           }
           const picked = interaction.values[0];
           if (picked === 'custom') {
-            const modal = new ModalBuilder()
-              .setCustomId(`submit_poll_dur:${draft.id}`)
-              .setTitle('Custom Poll Duration')
-              .addLabelComponents(
-                new LabelBuilder()
-                  .setLabel('Ends in (e.g. 45m, 12h, 2d, or minutes like 90)')
-                  .setTextInputComponent(
-                    new TextInputBuilder()
-                      .setCustomId('custom_poll_duration')
-                      .setStyle(TextInputStyle.Short)
-                      .setRequired(true)
-                      .setPlaceholder('Ex: 45m, 12h, 2d'),
-                  ),
-              );
-            await interaction.showModal(modal);
+            await interaction.showModal(buildCustomPollDurationModal(draft.id));
             return;
           }
           const preset = getDurationPresetByKey(picked);
@@ -2096,6 +2453,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             return;
           }
 
+          await interaction.deferUpdate();
+
           const nowIso = new Date().toISOString();
           let currentState = callbacks.getState();
           if (interaction.guild) {
@@ -2139,7 +2498,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           callbacks.setState(res.state);
 
           if (!res.ok || !res.data) {
-            await interaction.reply({
+            await interaction.followUp({
               content: res.error || 'Could not create poll.',
               ephemeral: true,
             });
@@ -2148,6 +2507,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
           pendingPollDrafts.delete(draftId);
           if (interaction.guild) {
+            await sendPollAuditLog(res.data, interaction.guild, draft.attachmentSize);
             await postPollToDiscordChannel(
               res.data,
               interaction.guild,
@@ -2156,7 +2516,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             );
           }
 
-          await interaction.update({
+          await interaction.editReply({
             components: [
               new ContainerBuilder()
                 .setAccentColor(0x22c55e)
@@ -2167,7 +2527,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
                 ),
             ],
             flags: MessageFlags.IsComponentsV2,
-          } as InteractionUpdateOptions);
+          });
           return;
         }
 
@@ -2307,6 +2667,72 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           }
           await safeRespond(interaction, {
             content: `Removed @${targetConf.authorUsername} (${targetConf.authorId}) from the server.`,
+            ephemeral: true,
+          });
+          return;
+        }
+
+        if (interaction.customId.startsWith('remove_reply_author:')) {
+          await interaction.deferReply({ ephemeral: true });
+          const replyId = interaction.customId.split(':')[1];
+          const currentState = callbacks.getState();
+          const targetReply = currentState.replies.find((r) => r.id === replyId);
+          if (!targetReply) {
+            await safeRespond(interaction, { content: 'Reply record not found.', ephemeral: true });
+            return;
+          }
+          const reason = `Removed over Reply on Confession #${targetReply.confessionNumber}`;
+          const res = removeMemberFromServer(currentState, {
+            guildId: targetReply.guildId || interaction.guildId || undefined,
+            targetUserId: targetReply.authorId,
+            adminId: interaction.user.id,
+            reason,
+          });
+          callbacks.setState(res.state);
+          const targetGuild = interaction.guild || (await resolveDiscordGuild(targetReply.guildId));
+          if (targetGuild) {
+            try {
+              const gm = await targetGuild.members.fetch(targetReply.authorId);
+              await gm.kick(reason);
+            } catch {
+              // ignore if already left
+            }
+          }
+          await safeRespond(interaction, {
+            content: `Removed @${targetReply.authorUsername} (${targetReply.authorId}) from the server.`,
+            ephemeral: true,
+          });
+          return;
+        }
+
+        if (interaction.customId.startsWith('remove_poll_author:')) {
+          await interaction.deferReply({ ephemeral: true });
+          const pollId = interaction.customId.split(':')[1];
+          const currentState = callbacks.getState();
+          const targetPoll = currentState.polls.find((p) => p.id === pollId);
+          if (!targetPoll) {
+            await safeRespond(interaction, { content: 'Poll record not found.', ephemeral: true });
+            return;
+          }
+          const reason = `Removed over Poll #${targetPoll.number}`;
+          const res = removeMemberFromServer(currentState, {
+            guildId: targetPoll.guildId || interaction.guildId || undefined,
+            targetUserId: targetPoll.authorId,
+            adminId: interaction.user.id,
+            reason,
+          });
+          callbacks.setState(res.state);
+          const targetGuild = interaction.guild || (await resolveDiscordGuild(targetPoll.guildId));
+          if (targetGuild) {
+            try {
+              const gm = await targetGuild.members.fetch(targetPoll.authorId);
+              await gm.kick(reason);
+            } catch {
+              // ignore if already left
+            }
+          }
+          await safeRespond(interaction, {
+            content: `Removed @${targetPoll.authorUsername} (${targetPoll.authorId}) from the server.`,
             ephemeral: true,
           });
           return;
@@ -2598,6 +3024,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
               ephemeral: true,
             });
           } else {
+            if (res.code === 'BLOCKED_WORD' && interaction.guild) {
+              await sendAutoBlockedAuditLog(interaction.guild, interaction.user, 'confession', body, res.error);
+            }
             await safeRespond(interaction, { content: res.error || 'Submission rejected.', ephemeral: true });
           }
           return;
@@ -2665,6 +3094,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           });
           callbacks.setState(res.state);
           if (!res.ok || !res.data) {
+            if (res.code === 'BLOCKED_WORD' && interaction.guild) {
+              await sendAutoBlockedAuditLog(interaction.guild, interaction.user, 'reply', body, res.error);
+            }
             await safeRespond(interaction, { content: res.error || 'Reply failed.', ephemeral: true });
             return;
           }
@@ -2681,11 +3113,13 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
                 .setColor(Number.isNaN(col) ? 0x5865f2 : col)
                 .setTitle(`Anonymous Reply to #${targetConf.number}`)
                 .setDescription(replyBodyDisplay);
+              const maxUploadBytes = getGuildMaxUploadBytes(interaction.guild);
               const replyMedia = prepareMediaForEmbed(replyEmbed, {
                 url: res.data.imageUrl,
                 contentType: res.data.attachmentContentType,
                 fileName: res.data.attachmentName,
                 sizeBytes: uploadedAttachment?.size,
+                maxUploadBytes,
               });
 
               const fallbackChannel =
@@ -2700,7 +3134,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
                 replyEmbed,
                 interaction.guild,
                 fallbackChannel,
-                replyMedia,
+                { ...replyMedia, maxUploadBytes },
               );
               if (threadRes.ok) {
                 threadStatusNote = `Reply posted inside Confession #${targetConf.number}'s thread!`;
@@ -2708,39 +3142,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
                 threadStatusNote = threadRes.error || 'Reply logged, but could not post in Discord thread.';
               }
 
-              const guildSettings = resolveGuildContext(res.state, interaction.guild.id).target.settings;
-              const logChannel = await resolveGuildTextChannel(
-                interaction.guild,
-                undefined,
-                guildSettings.modLogChannelName,
-              );
-              if (logChannel) {
-                const auditReplyEmbed = new EmbedBuilder()
-                  .setColor(0x0f172a)
-                  .setTitle(`Admin Audit · Thread Reply to Confession #${targetConf.number}`)
-                  .setDescription(replyBodyDisplay)
-                  .addFields(
-                    { name: 'Author', value: `@${interaction.user.username}`, inline: true },
-                    { name: 'Author ID', value: `\`${interaction.user.id}\``, inline: true },
-                  )
-                  .setTimestamp(new Date(nowIso));
-                const auditMedia = prepareMediaForEmbed(
-                  auditReplyEmbed,
-                  {
-                    url: res.data.imageUrl,
-                    contentType: res.data.attachmentContentType,
-                    fileName: res.data.attachmentName,
-                    sizeBytes: uploadedAttachment?.size,
-                  },
-                  { includeAttachmentField: true },
-                );
-                await sendChannelMessageWithMedia((msgPayload) => logChannel.send(msgPayload), {
-                  embeds: [auditReplyEmbed],
-                  files: auditMedia.files,
-                  fallbackUrl: auditMedia.fallbackUrl,
-                  fileName: auditMedia.fileName,
-                }).catch(() => undefined);
-              }
+              await sendReplyAuditLog(res.data, targetConf, interaction.guild, uploadedAttachment?.size);
             }
           }
           await safeRespond(interaction, {

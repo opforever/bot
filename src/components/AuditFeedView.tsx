@@ -38,7 +38,7 @@ export function AuditFeedView({
   onRemoveMember,
   onOpenSimulator,
 }: AuditFeedViewProps) {
-  const [auditTab, setAuditTab] = useState<'confessions' | 'activity'>('confessions');
+  const [auditTab, setAuditTab] = useState<'confessions' | 'replies' | 'polls' | 'activity'>('confessions');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [channelFilter, setChannelFilter] = useState<string>('all');
@@ -57,6 +57,16 @@ export function AuditFeedView({
   const guildConfessions = useMemo(
     () => state.confessions.filter((c) => (c.guildId || activeGuildId) === activeGuildId),
     [state.confessions, activeGuildId],
+  );
+
+  const guildReplies = useMemo(
+    () => state.replies.filter((r) => (r.guildId || activeGuildId) === activeGuildId),
+    [state.replies, activeGuildId],
+  );
+
+  const guildPolls = useMemo(
+    () => state.polls.filter((p) => (p.guildId || activeGuildId) === activeGuildId),
+    [state.polls, activeGuildId],
   );
 
   const guildLogs = useMemo(
@@ -94,6 +104,51 @@ export function AuditFeedView({
       );
     });
   }, [guildConfessions, search, statusFilter, channelFilter]);
+
+  const filteredReplies = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return guildReplies.filter((r) => {
+      if (!q) return true;
+      return (
+        r.content.toLowerCase().includes(q) ||
+        r.authorUsername.toLowerCase().includes(q) ||
+        r.authorDisplayName.toLowerCase().includes(q) ||
+        r.authorId.toLowerCase().includes(q) ||
+        `#${r.confessionNumber}`.includes(q)
+      );
+    });
+  }, [guildReplies, search]);
+
+  const filteredPolls = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return guildPolls.filter((p) => {
+      if (channelFilter !== 'all' && p.channelId !== channelFilter) return false;
+      if (!q) return true;
+      return (
+        p.question.toLowerCase().includes(q) ||
+        p.authorUsername.toLowerCase().includes(q) ||
+        p.authorId.toLowerCase().includes(q) ||
+        `#${p.number}`.includes(q) ||
+        p.options.some((o) => o.label.toLowerCase().includes(q)) ||
+        p.voterRecords.some(
+          (v) => v.username.toLowerCase().includes(q) || v.userId.toLowerCase().includes(q),
+        )
+      );
+    });
+  }, [guildPolls, search, channelFilter]);
+
+  const filteredLogs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return guildLogs;
+    return guildLogs.filter(
+      (l) =>
+        l.summary.toLowerCase().includes(q) ||
+        l.details.toLowerCase().includes(q) ||
+        l.actorUsername.toLowerCase().includes(q) ||
+        l.actorId.toLowerCase().includes(q) ||
+        (l.targetUsername?.toLowerCase().includes(q) ?? false),
+    );
+  }, [guildLogs, search]);
 
   const stats = useMemo(() => {
     const total = guildConfessions.length;
@@ -250,15 +305,23 @@ export function AuditFeedView({
             <h2 className="text-sm font-semibold text-slate-900">
               {auditTab === 'confessions'
                 ? 'Unmasked Confession Audit Stream'
-                : 'Complete Moderation Activity Log'}
+                : auditTab === 'replies'
+                  ? 'Unmasked Thread Replies Audit'
+                  : auditTab === 'polls'
+                    ? 'Unmasked Polls & Voter Audit'
+                    : 'Complete Moderation Activity Log'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               {auditTab === 'confessions'
                 ? 'Public Discord channels hide author details. Server administrators see complete identity records below.'
-                : 'Chronological ledger of every submission, auto-blocked attempt, ban, and server removal.'}
+                : auditTab === 'replies'
+                  ? 'Every anonymous thread reply with unmasked author identity and attached media.'
+                  : auditTab === 'polls'
+                    ? 'Every anonymous poll with unmasked creator identity and per-member vote records.'
+                    : 'Chronological ledger of every confession, reply, poll, auto-blocked attempt, ban, and server removal.'}
             </p>
           </div>
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-3 shrink-0 overflow-x-auto">
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
               <button
                 type="button"
@@ -273,6 +336,28 @@ export function AuditFeedView({
               </button>
               <button
                 type="button"
+                onClick={() => setAuditTab('replies')}
+                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  auditTab === 'replies'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Replies ({filteredReplies.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuditTab('polls')}
+                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  auditTab === 'polls'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Polls ({filteredPolls.length})
+              </button>
+              <button
+                type="button"
                 onClick={() => setAuditTab('activity')}
                 className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                   auditTab === 'activity'
@@ -280,20 +365,314 @@ export function AuditFeedView({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Activity Log ({guildLogs.length})
+                Activity Log ({filteredLogs.length})
               </button>
             </div>
           </div>
         </div>
 
-        {auditTab === 'activity' ? (
+        {auditTab === 'replies' ? (
           <div className="divide-y divide-slate-200">
-            {guildLogs.length === 0 ? (
+            {filteredReplies.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                No anonymous replies recorded for {state.settings.guildName} yet.
+              </div>
+            ) : (
+              filteredReplies.map((rep) => {
+                const member = memberMap.get(rep.authorId);
+                const memberStatus = member
+                  ? getMemberGuildStatus(member, activeGuildId, activeGuildId)
+                  : null;
+                const isBusy = busyId === rep.id;
+                return (
+                  <article
+                    key={rep.id}
+                    className="p-5 hover:bg-slate-50/70 transition-colors grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+                  >
+                    <div className="lg:col-span-7 space-y-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                        <span className="font-mono tabular-nums font-semibold text-slate-900">
+                          Reply to #{rep.confessionNumber}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          {formatShortTimestamp(rep.createdAt)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>Source: {rep.source === 'discord' ? 'Discord Bot' : 'Simulator'}</span>
+                      </div>
+                      {rep.content.trim() ? (
+                        <p className="text-sm text-slate-900 leading-relaxed whitespace-pre-wrap break-words">
+                          {rep.content}
+                        </p>
+                      ) : (
+                        <p className="text-xs italic text-slate-500">[Media attachment only]</p>
+                      )}
+                      {rep.imageUrl && (
+                        <MediaAttachment
+                          url={rep.imageUrl}
+                          fileName={rep.attachmentName}
+                          contentType={rep.attachmentContentType}
+                          alt={`Reply attachment for confession #${rep.confessionNumber}`}
+                          variant="light"
+                        />
+                      )}
+                    </div>
+
+                    <div className="lg:col-span-3 flex items-start gap-3 min-w-0">
+                      <Avatar src={rep.authorAvatarUrl} name={rep.authorDisplayName} size="md" />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-sm font-semibold text-slate-900 truncate">
+                          {rep.authorDisplayName}
+                        </div>
+                        <div className="text-xs text-slate-600 font-mono truncate">
+                          @{rep.authorUsername}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-xs text-slate-500 font-mono tabular-nums">
+                          <span className="truncate">{rep.authorId}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyId(rep.authorId)}
+                            aria-label={`Copy Discord ID for ${rep.authorUsername}`}
+                            className="p-0.5 text-slate-400 hover:text-slate-700"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                          {copiedId === rep.authorId && (
+                            <span className="text-[11px] font-sans text-emerald-700 font-medium">
+                              Copied
+                            </span>
+                          )}
+                        </div>
+                        {memberStatus?.removedFromServer && (
+                          <div className="text-xs text-rose-700 font-medium">Removed from server</div>
+                        )}
+                        {!memberStatus?.removedFromServer && memberStatus?.confessionBanned && (
+                          <div className="text-xs text-amber-700 font-medium">Confess-banned</div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-2 flex flex-wrap lg:flex-col items-stretch gap-2">
+                      {!memberStatus?.confessionBanned && member?.role !== 'admin' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            setBusyId(rep.id);
+                            try {
+                              await onBanAuthor(
+                                rep.authorId,
+                                `Confession-banned over reply on #${rep.confessionNumber}`,
+                              );
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                        >
+                          Confess-Ban
+                        </button>
+                      )}
+                      {!memberStatus?.removedFromServer && member?.role !== 'admin' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setRemoveReason(`Inappropriate reply on Confession #${rep.confessionNumber}`);
+                            setConfirmRemoveTarget({
+                              memberId: rep.authorId,
+                              username: rep.authorUsername,
+                              confessionNumber: rep.confessionNumber,
+                            });
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                        >
+                          <UserX className="h-3.5 w-3.5 shrink-0" />
+                          Remove Member
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        ) : auditTab === 'polls' ? (
+          <div className="divide-y divide-slate-200">
+            {filteredPolls.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                No anonymous polls recorded for {state.settings.guildName} yet.
+              </div>
+            ) : (
+              filteredPolls.map((poll) => {
+                const member = memberMap.get(poll.authorId);
+                const memberStatus = member
+                  ? getMemberGuildStatus(member, activeGuildId, activeGuildId)
+                  : null;
+                const totalVotes = poll.options.reduce((sum, o) => sum + o.votes, 0);
+                const optionLabelMap = new Map(poll.options.map((o) => [o.id, o.label]));
+                const isBusy = busyId === poll.id;
+                return (
+                  <article
+                    key={poll.id}
+                    className="p-5 hover:bg-slate-50/70 transition-colors grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+                  >
+                    <div className="lg:col-span-7 space-y-2.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                        <span className="font-mono tabular-nums font-semibold text-slate-900">
+                          Poll #{poll.number}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-slate-700">{poll.channelName}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          {formatShortTimestamp(poll.createdAt)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="uppercase font-medium text-slate-700">{poll.status}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{poll.durationLabel || '1 day'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {poll.voteVisibility === 'at_end' ? 'Reveal at end' : 'Show during poll'}
+                        </span>
+                      </div>
+
+                      <p className="text-sm font-semibold text-slate-900">{poll.question}</p>
+
+                      {poll.imageUrl && (
+                        <MediaAttachment
+                          url={poll.imageUrl}
+                          fileName={poll.attachmentName}
+                          contentType={poll.attachmentContentType}
+                          alt={`Attachment for poll #${poll.number}`}
+                          variant="light"
+                        />
+                      )}
+
+                      <div className="space-y-1.5">
+                        {poll.options.map((opt, idx) => {
+                          const pct = totalVotes > 0 ? Math.round((opt.votes / totalVotes) * 100) : 0;
+                          return (
+                            <div key={opt.id} className="text-xs text-slate-700 flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5">
+                              <span className="truncate font-medium">
+                                {idx + 1}. {opt.label}
+                              </span>
+                              <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                                {opt.votes} ({pct}%)
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {poll.voterRecords.length > 0 && (
+                        <div className="pt-1 space-y-1">
+                          <div className="text-[11px] font-semibold text-slate-500">
+                            Unmasked Voters ({poll.voterRecords.length})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {poll.voterRecords.map((v, vIdx) => (
+                              <span
+                                key={`${v.userId}-${v.optionId}-${vIdx}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono bg-slate-100 text-slate-700 rounded"
+                              >
+                                @{v.username} → {optionLabelMap.get(v.optionId) || 'Option'}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="lg:col-span-3 flex items-start gap-3 min-w-0">
+                      <Avatar
+                        src={member?.avatarUrl || ''}
+                        name={member?.displayName || poll.authorUsername}
+                        size="md"
+                      />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-sm font-semibold text-slate-900 truncate">
+                          {member?.displayName || poll.authorUsername}
+                        </div>
+                        <div className="text-xs text-slate-600 font-mono truncate">
+                          @{poll.authorUsername}
+                        </div>
+                        <div className="flex items-center gap-1.5 text-xs text-slate-500 font-mono tabular-nums">
+                          <span className="truncate">{poll.authorId}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyId(poll.authorId)}
+                            aria-label={`Copy Discord ID for ${poll.authorUsername}`}
+                            className="p-0.5 text-slate-400 hover:text-slate-700"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                          {copiedId === poll.authorId && (
+                            <span className="text-[11px] font-sans text-emerald-700 font-medium">
+                              Copied
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          Source: {poll.source === 'discord' ? 'Discord Bot' : 'Simulator'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-2 flex flex-wrap lg:flex-col items-stretch gap-2">
+                      {!memberStatus?.confessionBanned && member?.role !== 'admin' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            setBusyId(poll.id);
+                            try {
+                              await onBanAuthor(
+                                poll.authorId,
+                                `Confession-banned over Poll #${poll.number}`,
+                              );
+                            } finally {
+                              setBusyId(null);
+                            }
+                          }}
+                          className="px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                        >
+                          Confess-Ban
+                        </button>
+                      )}
+                      {!memberStatus?.removedFromServer && member?.role !== 'admin' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setRemoveReason(`Inappropriate poll (#${poll.number})`);
+                            setConfirmRemoveTarget({
+                              memberId: poll.authorId,
+                              username: poll.authorUsername,
+                            });
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                        >
+                          <UserX className="h-3.5 w-3.5 shrink-0" />
+                          Remove Member
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        ) : auditTab === 'activity' ? (
+          <div className="divide-y divide-slate-200">
+            {filteredLogs.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500">
                 No moderation logs recorded for {state.settings.guildName} yet.
               </div>
             ) : (
-              guildLogs.map((log) => (
+              filteredLogs.map((log) => (
                 <div
                   key={log.id}
                   className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
@@ -301,7 +680,7 @@ export function AuditFeedView({
                   <div className="space-y-0.5 min-w-0">
                     <div className="font-semibold text-slate-900">{log.summary}</div>
                     <div className="text-slate-500 break-words">
-                      {log.details} · Actor: @{log.actorUsername}
+                      {log.details} · Actor: @{log.actorUsername} ({log.actorId})
                     </div>
                   </div>
                   <div className="font-mono tabular-nums text-slate-500 whitespace-nowrap shrink-0">

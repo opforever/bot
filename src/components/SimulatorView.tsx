@@ -164,6 +164,33 @@ export function SimulatorView({
     [state.confessions, activeGuildId],
   );
 
+  const guildPolls = useMemo(
+    () => state.polls.filter((p) => (p.guildId || activeGuildId) === activeGuildId),
+    [state.polls, activeGuildId],
+  );
+
+  const modLogEntries = useMemo(() => {
+    const items: Array<
+      | { kind: 'confession'; createdAt: string; confession: (typeof guildConfessions)[number] }
+      | { kind: 'poll'; createdAt: string; poll: (typeof guildPolls)[number] }
+    > = [
+      ...guildConfessions.map((confession) => ({
+        kind: 'confession' as const,
+        createdAt: confession.createdAt,
+        confession,
+      })),
+      ...guildPolls.map((poll) => ({
+        kind: 'poll' as const,
+        createdAt: poll.createdAt,
+        poll,
+      })),
+    ];
+    return items
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, 16)
+      .reverse();
+  }, [guildConfessions, guildPolls]);
+
   const channelConfessions = useMemo(() => {
     if (isModLogChannel) return [];
     return guildConfessions
@@ -184,7 +211,14 @@ export function SimulatorView({
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [activeChannelId, channelConfessions.length, channelPolls.length, state.confessions.length, state.replies.length]);
+  }, [
+    activeChannelId,
+    channelConfessions.length,
+    channelPolls.length,
+    state.confessions.length,
+    state.replies.length,
+    state.polls.length,
+  ]);
 
   const handleSendConfession = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -480,112 +514,190 @@ export function SimulatorView({
           {/* Messages Feed */}
           <div ref={feedEndRef} className="flex-1 p-5 space-y-4 overflow-y-auto max-h-[430px]">
             {isModLogChannel ? (
-              guildConfessions.length === 0 ? (
+              modLogEntries.length === 0 ? (
                 <div className="text-center py-12 text-sm text-[#949BA4]">
-                  No confessions logged in {state.settings.guildName} yet.
+                  No confessions, replies, or polls logged in {state.settings.guildName} yet.
                 </div>
               ) : (
-                guildConfessions.slice(0, 12).reverse().map((conf) => {
-                const confReplies = state.replies
-                  .filter((r) => r.confessionId === conf.id && r.status === 'published')
-                  .slice()
-                  .reverse();
-                return (
-                  <div key={conf.id} className="flex items-start gap-3.5">
-                    <img
-                      src={BOT_EMBLEM_URL}
-                      alt="Confessions Bot"
-                      referrerPolicy="no-referrer"
-                      className="h-9 w-9 rounded-full object-cover shrink-0"
-                    />
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-semibold text-white">Confessions</span>
-                        <span className="bg-[#5865F2] text-white text-[10px] font-semibold px-1.5 py-0.5 rounded">
-                          APP
-                        </span>
-                        <span className="text-[#949BA4] font-mono tabular-nums">
-                          {formatShortTimestamp(conf.createdAt)}
-                        </span>
-                      </div>
-                      <div className="bg-[#2B2D31] rounded-md overflow-hidden flex max-w-xl border border-[#1E1F22]">
-                        <div
-                          className="w-1 shrink-0"
-                          style={{
-                            backgroundColor:
-                              conf.flaggedKeywords.length > 0 ? '#D97706' : '#0F172A',
-                          }}
+                modLogEntries.map((entry) => {
+                  if (entry.kind === 'poll') {
+                    const poll = entry.poll;
+                    return (
+                      <div key={`log-poll-${poll.id}`} className="flex items-start gap-3.5">
+                        <img
+                          src={BOT_EMBLEM_URL}
+                          alt="Confessions Bot"
+                          referrerPolicy="no-referrer"
+                          className="h-9 w-9 rounded-full object-cover shrink-0"
                         />
-                        <div className="p-3.5 space-y-2 text-xs flex-1 min-w-0">
-                          <div className="font-semibold text-white">
-                            Admin Audit · Confession #{conf.number} ({conf.status.toUpperCase()})
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex items-center gap-2 text-xs">
+                            <span className="font-semibold text-white">Confessions</span>
+                            <span className="bg-[#5865F2] text-white text-[10px] font-semibold px-1.5 py-0.5 rounded">
+                              APP
+                            </span>
+                            <span className="text-[#949BA4] font-mono tabular-nums">
+                              {formatShortTimestamp(poll.createdAt)}
+                            </span>
                           </div>
-                          {conf.content.trim() ? (
-                            <p className="text-[#DBDEE1] leading-relaxed whitespace-pre-wrap break-words">
-                              {conf.content}
-                            </p>
-                          ) : (
-                            <p className="text-[#949BA4] italic">[Media attachment only]</p>
-                          )}
-                          {conf.imageUrl && (
-                            <MediaAttachment
-                              url={conf.imageUrl}
-                              fileName={conf.attachmentName}
-                              contentType={conf.attachmentContentType}
-                              alt={`Log attachment for confession #${conf.number}`}
-                              variant="dark"
-                              compact
-                            />
-                          )}
-                          <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[11px] text-[#B5BAC1]">
-                            <div>Author: @{conf.authorUsername}</div>
-                            <div>ID: {conf.authorId}</div>
-                            <div>Channel: {conf.channelName}</div>
-                            <div>
-                              Flags:{' '}
-                              {conf.flaggedKeywords.length > 0
-                                ? conf.flaggedKeywords.join(', ')
-                                : 'None'}
-                            </div>
-                          </div>
-                          {confReplies.length > 0 && (
-                            <div className="pt-2 border-t border-[#3F4147] space-y-2">
-                              <div className="text-[11px] font-semibold text-[#949BA4]">
-                                Thread Replies Logged ({confReplies.length})
+                          <div className="bg-[#2B2D31] rounded-md overflow-hidden flex max-w-xl border border-[#1E1F22]">
+                            <div className="w-1 shrink-0 bg-[#0F172A]" />
+                            <div className="p-3.5 space-y-2 text-xs flex-1 min-w-0">
+                              <div className="font-semibold text-white">
+                                Admin Audit · Poll #{poll.number} ({poll.status.toUpperCase()})
                               </div>
-                              {confReplies.map((rep) => (
-                                <div
-                                  key={rep.id}
-                                  className="bg-[#1E1F22]/70 rounded p-2 space-y-1 text-[11px]"
-                                >
-                                  <div className="font-mono text-[#B5BAC1]">
-                                    @{rep.authorUsername} ({rep.authorId})
+                              <p className="text-[#DBDEE1] font-medium leading-relaxed break-words">
+                                {poll.question}
+                              </p>
+                              <div className="text-[11px] text-[#B5BAC1] space-y-0.5">
+                                {poll.options.map((opt, idx) => (
+                                  <div key={opt.id}>
+                                    {idx + 1}. {opt.label} ({opt.votes} votes)
                                   </div>
-                                  {rep.content.trim() && (
-                                    <p className="text-[#DBDEE1] whitespace-pre-wrap break-words">
-                                      {rep.content}
-                                    </p>
-                                  )}
-                                  {rep.imageUrl && (
-                                    <MediaAttachment
-                                      url={rep.imageUrl}
-                                      fileName={rep.attachmentName}
-                                      contentType={rep.attachmentContentType}
-                                      alt="Logged reply attachment"
-                                      variant="dark"
-                                      compact
-                                    />
-                                  )}
+                                ))}
+                              </div>
+                              {poll.imageUrl && (
+                                <MediaAttachment
+                                  url={poll.imageUrl}
+                                  fileName={poll.attachmentName}
+                                  contentType={poll.attachmentContentType}
+                                  alt={`Log attachment for poll #${poll.number}`}
+                                  variant="dark"
+                                  compact
+                                />
+                              )}
+                              <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[11px] text-[#B5BAC1]">
+                                <div>Author: @{poll.authorUsername}</div>
+                                <div>ID: {poll.authorId}</div>
+                                <div>Channel: {poll.channelName}</div>
+                                <div>Duration: {poll.durationLabel || '1 day'}</div>
+                              </div>
+                              {poll.voterRecords.length > 0 && (
+                                <div className="pt-2 border-t border-[#3F4147] space-y-1">
+                                  <div className="text-[11px] font-semibold text-[#949BA4]">
+                                    Votes Logged ({poll.voterRecords.length})
+                                  </div>
+                                  {poll.voterRecords.map((vr, idx) => {
+                                    const pickedOpt = poll.options.find((o) => o.id === vr.optionId);
+                                    return (
+                                      <div
+                                        key={`${vr.userId}-${vr.optionId}-${idx}`}
+                                        className="font-mono text-[11px] text-[#B5BAC1]"
+                                      >
+                                        @{vr.username} ({vr.userId}) → {pickedOpt?.label || vr.optionId}
+                                      </div>
+                                    );
+                                  })}
                                 </div>
-                              ))}
+                              )}
                             </div>
-                          )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const conf = entry.confession;
+                  const confReplies = state.replies
+                    .filter((r) => r.confessionId === conf.id && r.status === 'published')
+                    .slice()
+                    .reverse();
+                  return (
+                    <div key={`log-conf-${conf.id}`} className="flex items-start gap-3.5">
+                      <img
+                        src={BOT_EMBLEM_URL}
+                        alt="Confessions Bot"
+                        referrerPolicy="no-referrer"
+                        className="h-9 w-9 rounded-full object-cover shrink-0"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-semibold text-white">Confessions</span>
+                          <span className="bg-[#5865F2] text-white text-[10px] font-semibold px-1.5 py-0.5 rounded">
+                            APP
+                          </span>
+                          <span className="text-[#949BA4] font-mono tabular-nums">
+                            {formatShortTimestamp(conf.createdAt)}
+                          </span>
+                        </div>
+                        <div className="bg-[#2B2D31] rounded-md overflow-hidden flex max-w-xl border border-[#1E1F22]">
+                          <div
+                            className="w-1 shrink-0"
+                            style={{
+                              backgroundColor:
+                                conf.flaggedKeywords.length > 0 ? '#D97706' : '#0F172A',
+                            }}
+                          />
+                          <div className="p-3.5 space-y-2 text-xs flex-1 min-w-0">
+                            <div className="font-semibold text-white">
+                              Admin Audit · Confession #{conf.number} ({conf.status.toUpperCase()})
+                            </div>
+                            {conf.content.trim() ? (
+                              <p className="text-[#DBDEE1] leading-relaxed whitespace-pre-wrap break-words">
+                                {conf.content}
+                              </p>
+                            ) : (
+                              <p className="text-[#949BA4] italic">[Media attachment only]</p>
+                            )}
+                            {conf.imageUrl && (
+                              <MediaAttachment
+                                url={conf.imageUrl}
+                                fileName={conf.attachmentName}
+                                contentType={conf.attachmentContentType}
+                                alt={`Log attachment for confession #${conf.number}`}
+                                variant="dark"
+                                compact
+                              />
+                            )}
+                            <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[11px] text-[#B5BAC1]">
+                              <div>Author: @{conf.authorUsername}</div>
+                              <div>ID: {conf.authorId}</div>
+                              <div>Channel: {conf.channelName}</div>
+                              <div>
+                                Flags:{' '}
+                                {conf.flaggedKeywords.length > 0
+                                  ? conf.flaggedKeywords.join(', ')
+                                  : 'None'}
+                              </div>
+                            </div>
+                            {confReplies.length > 0 && (
+                              <div className="pt-2 border-t border-[#3F4147] space-y-2">
+                                <div className="text-[11px] font-semibold text-[#949BA4]">
+                                  Thread Replies Logged ({confReplies.length})
+                                </div>
+                                {confReplies.map((rep) => (
+                                  <div
+                                    key={rep.id}
+                                    className="bg-[#1E1F22]/70 rounded p-2 space-y-1 text-[11px]"
+                                  >
+                                    <div className="font-mono text-[#B5BAC1]">
+                                      @{rep.authorUsername} ({rep.authorId})
+                                    </div>
+                                    {rep.content.trim() && (
+                                      <p className="text-[#DBDEE1] whitespace-pre-wrap break-words">
+                                        {rep.content}
+                                      </p>
+                                    )}
+                                    {rep.imageUrl && (
+                                      <MediaAttachment
+                                        url={rep.imageUrl}
+                                        fileName={rep.attachmentName}
+                                        contentType={rep.attachmentContentType}
+                                        alt="Logged reply attachment"
+                                        variant="dark"
+                                        compact
+                                      />
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })
+                  );
+                })
               )
             ) : (
               <>

@@ -827,9 +827,49 @@ export function submitReply(
   const cleanImage = input.imageUrl?.trim() || undefined;
   const filterCheck = checkContentFilters(input.content, targetGuild.settings, Boolean(cleanImage));
   if (!filterCheck.valid) {
+    if (filterCheck.blockedHits.length > 0) {
+      const blockedLog: ModerationLog = {
+        id: makeId('log'),
+        guildId: targetGuild.guildId,
+        action: 'auto_blocked',
+        actorId: member.id,
+        actorUsername: member.username,
+        targetUserId: member.id,
+        targetUsername: member.username,
+        targetConfessionNumber: confession.number,
+        summary: `Auto-blocked reply attempt on Confession #${confession.number} by @${member.username}`,
+        details: `Matched blocked terms (${filterCheck.blockedHits.join(', ')}): "${input.content.trim().slice(0, 140)}"`,
+        createdAt: nowIso,
+      };
+      const updatedMembers = prevState.members.map((m) => {
+        if (m.id !== member.id) return m;
+        const nextStatus: GuildRestrictionState = {
+          ...memberStatus,
+          warningCount: memberStatus.warningCount + 1,
+        };
+        return {
+          ...m,
+          ...(targetGuild.guildId === activeGuildId ? { warningCount: nextStatus.warningCount } : {}),
+          guildRestrictions: {
+            ...(m.guildRestrictions || {}),
+            [targetGuild.guildId]: nextStatus,
+          },
+        };
+      });
+      return {
+        ok: false,
+        code: 'BLOCKED_WORD',
+        error: filterCheck.error,
+        state: {
+          ...prevState,
+          members: updatedMembers,
+          moderationLogs: [blockedLog, ...prevState.moderationLogs],
+        },
+      };
+    }
     return {
       ok: false,
-      code: filterCheck.blockedHits.length > 0 ? 'BLOCKED_WORD' : 'VALIDATION',
+      code: 'VALIDATION',
       error: filterCheck.error,
       state: prevState,
     };
@@ -862,6 +902,13 @@ export function submitReply(
     c.id === confession.id ? { ...c, repliesCount: c.repliesCount + 1 } : c,
   );
 
+  const flagNote =
+    filterCheck.flaggedHits.length > 0
+      ? ` (flagged: ${filterCheck.flaggedHits.join(', ')})`
+      : '';
+  const logDetails = reply.content
+    ? `"${reply.content.slice(0, 120)}"${reply.attachmentName ? ` · Attachment: ${reply.attachmentName}` : ''}`
+    : `Media attachment (${reply.attachmentName || 'file'})`;
   const logEntry: ModerationLog = {
     id: makeId('log'),
     guildId: targetGuild.guildId,
@@ -871,8 +918,8 @@ export function submitReply(
     targetUserId: member.id,
     targetUsername: member.username,
     targetConfessionNumber: confession.number,
-    summary: `Anonymous thread reply added to Confession #${confession.number} by @${member.username}`,
-    details: `"${reply.content.slice(0, 120)}"`,
+    summary: `Anonymous thread reply added to Confession #${confession.number} by @${member.username}${flagNote}`,
+    details: logDetails,
     createdAt: nowIso,
   };
 
