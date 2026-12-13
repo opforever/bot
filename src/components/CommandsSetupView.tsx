@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Check, Copy, Link2, ShieldCheck } from 'lucide-react';
+import { Check, Copy, Link2, RefreshCw, ShieldCheck } from 'lucide-react';
+import { botApi } from '../api/client';
 import type { BotRuntimeStatus } from '../bot/types';
 import { buildDiscordInviteUrl } from '../utils/formatters';
 
@@ -68,9 +69,16 @@ const SLASH_COMMAND_LIST = [
 export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
   const [clientId, setClientId] = useState(runtime.clientId || '');
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedEndpoint, setCopiedEndpoint] = useState(false);
+  const [syncingCmds, setSyncingCmds] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
   const effectiveClientId = clientId || runtime.clientId || '';
   const inviteUrl = buildDiscordInviteUrl(effectiveClientId);
+  const interactionsEndpointUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/discord/interactions`
+      : '/api/discord/interactions';
 
   const handleCopyInvite = async () => {
     if (!inviteUrl) return;
@@ -83,6 +91,39 @@ export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
     }
   };
 
+  const handleCopyEndpoint = async () => {
+    try {
+      await navigator.clipboard.writeText(interactionsEndpointUrl);
+      setCopiedEndpoint(true);
+      setTimeout(() => setCopiedEndpoint(false), 1800);
+    } catch {
+      setCopiedEndpoint(false);
+    }
+  };
+
+  const handleSyncCommands = async () => {
+    setSyncingCmds(true);
+    setSyncMessage(null);
+    try {
+      const res = await botApi.syncSlashCommands();
+      if (res.ok) {
+        setSyncMessage(
+          res.scope === 'guild'
+            ? `Synced ${res.commandCount} slash commands to ${res.guildCount} Discord server(s).`
+            : `Synced ${res.commandCount} global slash commands.`,
+        );
+      } else {
+        setSyncMessage(res.error || 'Failed syncing slash commands.');
+      }
+    } catch (err) {
+      setSyncMessage(err instanceof Error ? err.message : 'Failed syncing slash commands.');
+    } finally {
+      setSyncingCmds(false);
+    }
+  };
+
+  const isHttpMode = runtime.mode === 'http_interactions';
+
   return (
     <div className="space-y-6 max-w-5xl">
       {/* Connection & Deployment Overview */}
@@ -91,18 +132,27 @@ export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
           <div className="flex items-center gap-2 text-xs font-semibold text-indigo-400">
             <ShieldCheck className="h-4 w-4" />
             <span>
-              {runtime.discordConnected
-                ? `Live Discord Bot Connected (${runtime.botTag}) · ${runtime.guildCount} ${runtime.guildCount === 1 ? 'server' : 'servers'}`
-                : 'Bot Engine Ready (Simulator + API Active)'}
+              {isHttpMode && runtime.discordConnected
+                ? `Discord HTTP Interactions Active · ${runtime.guildCount} ${runtime.guildCount === 1 ? 'server' : 'servers'}`
+                : runtime.discordConnected
+                  ? `Live Discord Bot Connected (${runtime.botTag}) · ${runtime.guildCount} ${runtime.guildCount === 1 ? 'server' : 'servers'}`
+                  : 'Bot Engine Ready (Simulator + API Active)'}
             </span>
           </div>
           <h2 className="text-lg font-bold text-white">
-            {runtime.discordConnected
-              ? 'Bot Online — Invite to Your Discord Server'
-              : 'Connect to Your Live Discord Server'}
+            {isHttpMode && runtime.discordConnected
+              ? 'Serverless HTTP Mode — Zero Gateway 429s'
+              : runtime.discordConnected
+                ? 'Bot Online — Invite to Your Discord Server'
+                : 'Connect to Your Live Discord Server'}
           </h2>
           <p className="text-sm text-slate-300 leading-relaxed">
-            {runtime.discordConnected ? (
+            {isHttpMode && runtime.discordConnected ? (
+              <>
+                All slash commands, confession/reply/poll buttons, and modals run via Discord HTTP
+                Interactions with zero Gateway login (eliminating <span className="font-mono text-xs bg-slate-800 text-indigo-300 px-1.5 py-0.5 rounded">/gateway/bot</span> 429 bans).
+              </>
+            ) : runtime.discordConnected ? (
               <>
                 <span className="font-semibold text-white">{runtime.botTag}</span> is connected and
                 has registered all {runtime.commandsRegistered} slash commands. Use the invite link on the
@@ -112,15 +162,45 @@ export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
               </>
             ) : (
               <>
-                The Node.js <span className="font-mono text-xs bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded">discord.js</span>{' '}
-                bot runtime is built directly into this server. Add{' '}
-                <span className="font-mono text-xs bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded">DISCORD_BOT_TOKEN</span>{' '}
-                and{' '}
-                <span className="font-mono text-xs bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded">DISCORD_CLIENT_ID</span>{' '}
-                to your environment secrets to register all {runtime.commandsRegistered} slash commands and connect live guilds.
+                Add{' '}
+                <span className="font-mono text-xs bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded">DISCORD_BOT_TOKEN</span>,{' '}
+                <span className="font-mono text-xs bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded">DISCORD_CLIENT_ID</span>, and{' '}
+                <span className="font-mono text-xs bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded">DISCORD_PUBLIC_KEY</span>{' '}
+                to enable serverless Discord HTTP Interactions with zero Gateway rate limits.
               </>
             )}
           </p>
+
+          <div className="bg-[#0B0E14] border border-slate-800 rounded-lg p-3.5 space-y-2">
+            <div className="text-xs font-semibold text-slate-200">
+              Discord Developer Portal → Interactions Endpoint URL
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="flex-1 min-w-0 text-[11px] font-mono text-indigo-300 bg-[#131722] border border-slate-800 rounded px-2.5 py-1.5 break-all">
+                {interactionsEndpointUrl}
+              </code>
+              <button
+                type="button"
+                onClick={handleCopyEndpoint}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 border border-slate-700 hover:bg-slate-700 rounded-lg"
+              >
+                {copiedEndpoint ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedEndpoint ? 'Copied' : 'Copy URL'}
+              </button>
+              <button
+                type="button"
+                onClick={handleSyncCommands}
+                disabled={syncingCmds}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingCmds ? 'animate-spin' : ''}`} />
+                {syncingCmds ? 'Syncing...' : 'Sync Slash Commands'}
+              </button>
+            </div>
+            {syncMessage && (
+              <p className="text-xs text-slate-300">{syncMessage}</p>
+            )}
+          </div>
         </div>
 
         <div className="lg:col-span-5 bg-[#0B0E14] border border-slate-800 rounded-xl p-4 space-y-3">

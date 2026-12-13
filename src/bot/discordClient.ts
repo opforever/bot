@@ -26,7 +26,6 @@ import {
   TextInputBuilder,
   TextInputStyle,
   ThreadAutoArchiveDuration,
-  type ChatInputCommandInteraction,
   type Guild,
   type InteractionUpdateOptions,
   type Message,
@@ -46,6 +45,12 @@ import {
   shouldRevealPollVotes,
 } from '../utils/poll';
 import { classifyMediaKind, inferAttachmentFileName, type MediaKind } from '../utils/media';
+import {
+  createHttpInteractionBridge,
+  createRestGuild,
+  verifyDiscordSignature,
+  type RestGuildWrapper,
+} from './discordHttp';
 import {
   AUDIT_EXEMPT_AUTHOR_ID,
   banMemberFromConfessions,
@@ -78,8 +83,8 @@ import type {
   ConfessionReply,
   DiscordTextChannelInfo,
   GuildMember,
+  PendingPollDraft,
   Poll,
-  PollVoteVisibility,
 } from './types';
 
 export interface AuthorAuditOverride {
@@ -151,6 +156,23 @@ export interface DiscordBotHandle {
     reason: string,
     guildId?: string,
   ) => Promise<{ executedInDiscord: boolean; note: string }>;
+  handleHttpInteraction: (params: {
+    signature?: string;
+    timestamp?: string;
+    rawBody: string | Buffer;
+    body: Record<string, any>;
+  }) => Promise<{
+    status: number;
+    body: Record<string, any>;
+    backgroundTask?: Promise<void>;
+  }>;
+  syncSlashCommands: () => Promise<{
+    ok: boolean;
+    scope: 'guild' | 'global' | 'none';
+    guildCount: number;
+    commandCount: number;
+    error?: string;
+  }>;
   stop: () => Promise<void>;
 }
 
@@ -208,25 +230,7 @@ export function formatRawDiscordTextChannels(
   return textChannels.map(({ categoryPos: _cat, ...rest }) => rest);
 }
 
-interface PendingPollDraft {
-  id: string;
-  userId: string;
-  guildId?: string;
-  channelId: string;
-  discordChannelId?: string;
-  question: string;
-  options: string[];
-  durationKey: string;
-  durationSeconds: number;
-  durationLabel: string;
-  voteVisibility: PollVoteVisibility;
-  imageUrl?: string;
-  attachmentName?: string;
-  attachmentContentType?: string;
-  attachmentSize?: number;
-  customColor?: string;
-  createdAtMs: number;
-}
+// PendingPollDraft imported from ./types
 
 const SLASH_COMMANDS = [
   new SlashCommandBuilder()
@@ -1020,19 +1024,26 @@ export function buildPollAuditPayload(
 export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promise<DiscordBotHandle> {
   const token = process.env.DISCORD_BOT_TOKEN?.trim();
   const clientId = process.env.DISCORD_CLIENT_ID?.trim() || null;
+  const publicKey = process.env.DISCORD_PUBLIC_KEY?.trim() || '';
+  const interactionsModeRaw = (process.env.DISCORD_INTERACTIONS_MODE || 'auto').trim().toLowerCase();
+  const useHttpInteractionsOnly =
+    interactionsModeRaw === 'http' || (interactionsModeRaw !== 'gateway' && Boolean(publicKey));
+  const discordApiBase = process.env.DISCORD_API_BASE?.trim();
   const configuredGuildIds = (process.env.DISCORD_GUILD_ID || '')
     .split(',')
     .map((id) => id.trim())
     .filter(Boolean);
 
   const status: BotRuntimeStatus = {
-    discordConnected: false,
+    discordConnected: Boolean(token && useHttpInteractionsOnly && publicKey),
     botTag: null,
     clientId,
-    guildCount: 0,
+    guildCount: configuredGuildIds.length,
     commandsRegistered: SLASH_COMMANDS.length,
     lastSyncAt: null,
-    mode: 'simulator_and_api',
+    mode: token ? (useHttpInteractionsOnly ? 'http_interactions' : 'live_discord') : 'simulator_and_api',
+    interactionsEndpointReady: Boolean(publicKey),
+    rateLimitedUntil: null,
   };
 
   if (!token) {
@@ -1064,28 +1075,88 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         executedInDiscord: false,
         note: 'Discord token not set; removed in simulator & local moderation state.',
       }),
+      handleHttpInteraction: async () => ({
+        status: 503,
+        body: { error: 'DISCORD_BOT_TOKEN is not configured.' },
+      }),
+      syncSlashCommands: async () => ({
+        ok: false,
+        scope: 'none',
+        guildCount: 0,
+        commandCount: 0,
+        error: 'DISCORD_BOT_TOKEN is not configured.',
+      }),
       stop: async () => undefined,
     };
   }
 
   dns.setDefaultResultOrder('ipv4first');
 
+  const restClient = new REST({
+    version: '10',
+    timeout: 20_000,
+    retries: 1,
+    ...(discordApiBase ? { api: discordApiBase } : {}),
+  }).setToken(token);
+
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
-    rest: { timeout: 20_000, retries: 2 },
+    rest: {
+      timeout: 20_000,
+      retries: 1,
+      ...(discordApiBase ? { api: discordApiBase } : {}),
+    },
   });
 
   const processedInteractions = new Set<string>();
   const channelLocks = new Map<string, Promise<unknown>>();
-  const pendingPollDrafts = new Map<string, PendingPollDraft>();
+  const restGuildCache = new Map<string, RestGuildWrapper>();
+  const activeBackgroundTasks = new Set<Promise<unknown>>();
+
+  const pendingPollDrafts = {
+    get: (id: string): PendingPollDraft | undefined => {
+      const cutoff = Date.now() - 30 * 60 * 1000;
+      const list = callbacks.getState().pollDrafts || [];
+      return list.find((d) => d.id === id && d.createdAtMs >= cutoff);
+    },
+    set: (id: string, draft: PendingPollDraft) => {
+      const cutoff = Date.now() - 30 * 60 * 1000;
+      const latest = callbacks.getState();
+      const filtered = (latest.pollDrafts || []).filter((d) => d.id !== id && d.createdAtMs >= cutoff);
+      callbacks.setState({
+        ...latest,
+        pollDrafts: [...filtered, draft].slice(-40),
+      });
+    },
+    delete: (id: string) => {
+      const latest = callbacks.getState();
+      if (!latest.pollDrafts || !latest.pollDrafts.some((d) => d.id === id)) return;
+      callbacks.setState({
+        ...latest,
+        pollDrafts: latest.pollDrafts.filter((d) => d.id !== id),
+      });
+    },
+  };
 
   function pruneExpiredDrafts() {
     const cutoff = Date.now() - 30 * 60 * 1000;
-    for (const [id, draft] of pendingPollDrafts.entries()) {
-      if (draft.createdAtMs < cutoff) {
-        pendingPollDrafts.delete(id);
-      }
+    const latest = callbacks.getState();
+    const current = latest.pollDrafts || [];
+    const pruned = current.filter((d) => d.createdAtMs >= cutoff);
+    if (pruned.length !== current.length) {
+      callbacks.setState({
+        ...latest,
+        pollDrafts: pruned,
+      });
     }
+  }
+
+  function trackBackgroundTask<T>(promise: Promise<T>): Promise<T> {
+    activeBackgroundTasks.add(promise);
+    void promise.finally(() => {
+      activeBackgroundTasks.delete(promise);
+    });
+    return promise;
   }
 
   function scheduleMediaMirroring(params: {
@@ -1099,7 +1170,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     if (!callbacks.mirrorMedia || !params.url?.trim()) return;
     const sourceUrl = params.url.trim();
     if (sourceUrl.startsWith('/api/media/storage/')) return;
-    void callbacks
+    const task = callbacks
       .mirrorMedia({
         url: sourceUrl,
         guildId: params.guildId,
@@ -1155,16 +1226,51 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           err instanceof Error ? err.message : err,
         );
       });
+    trackBackgroundTask(task);
   }
 
-  async function resolveDiscordGuild(targetGuildId?: string): Promise<Guild | undefined> {
-    if (targetGuildId) {
-      return (
-        client.guilds.cache.get(targetGuildId) ||
-        (await client.guilds.fetch(targetGuildId).catch(() => undefined))
-      );
+  async function resolveDiscordGuild(targetGuildId?: string): Promise<any | undefined> {
+    if (client.isReady()) {
+      if (targetGuildId) {
+        return (
+          client.guilds.cache.get(targetGuildId) ||
+          (await client.guilds.fetch(targetGuildId).catch(() => undefined))
+        );
+      }
+      return client.guilds.cache.first();
     }
-    return client.guilds.cache.first();
+    const fallbackGuildId =
+      targetGuildId ||
+      configuredGuildIds[0] ||
+      callbacks.getState().activeGuildId ||
+      callbacks.getState().settings.guildId;
+    if (!fallbackGuildId) return undefined;
+    const cachedRest = restGuildCache.get(fallbackGuildId);
+    if (cachedRest) return cachedRest;
+    const knownCfg = callbacks
+      .getState()
+      .guildConfigs?.find((g) => g.guildId === fallbackGuildId);
+    try {
+      const gJson = (await restClient.get(Routes.guild(fallbackGuildId))) as {
+        id?: string;
+        name?: string;
+        premium_tier?: number;
+      };
+      const wrapped = createRestGuild(restClient, {
+        id: gJson.id || fallbackGuildId,
+        name: gJson.name || knownCfg?.guildName,
+        premiumTier: gJson.premium_tier ?? 0,
+      });
+      restGuildCache.set(fallbackGuildId, wrapped);
+      return wrapped;
+    } catch {
+      const fallbackWrapped = createRestGuild(restClient, {
+        id: fallbackGuildId,
+        name: knownCfg?.guildName,
+      });
+      restGuildCache.set(fallbackGuildId, fallbackWrapped);
+      return fallbackWrapped;
+    }
   }
 
   async function withChannelLock<T>(channelKey: string, task: () => Promise<T>): Promise<T> {
@@ -1230,22 +1336,25 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
   }
 
-  function findTextChannel(guild: Guild, channelName: string): TextChannel | undefined {
+  function findTextChannel(guild: any, channelName: string): any | undefined {
     const cleanName = channelName.replace(/^#/, '').toLowerCase();
-    return guild.channels.cache.find(
-      (c) => c.isTextBased() && !c.isThread() && c.name.toLowerCase() === cleanName,
-    ) as TextChannel | undefined;
+    for (const c of guild.channels.cache.values()) {
+      if (c && c.isTextBased() && !c.isThread() && String(c.name || '').toLowerCase() === cleanName) {
+        return c;
+      }
+    }
+    return undefined;
   }
 
   async function resolveGuildTextChannel(
-    guild: Guild,
+    guild: any,
     discordChannelId?: string,
     channelName?: string,
-  ): Promise<TextChannel | undefined> {
+  ): Promise<any | undefined> {
     if (discordChannelId) {
       const byId = await guild.channels.fetch(discordChannelId).catch(() => null);
       if (byId && byId.isTextBased() && !byId.isThread()) {
-        return byId as TextChannel;
+        return byId;
       }
     }
     if (channelName) {
@@ -1259,8 +1368,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
   function ensureSingleTargetConfigChannel(
     prevState: BotState,
-    guild: Guild,
-    explicitChannel: TextChannel | null | undefined,
+    guild: any,
+    explicitChannel: any | null | undefined,
     preferredInteractionChannelId: string | null | undefined,
     actorId: string,
     nowIso: string,
@@ -1277,7 +1386,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       const byDiscordId = guildSettings.channels.find(
         (c) =>
           extractChannelDiscordId(c) === explicitChannel.id ||
-          c.name.toLowerCase() === `#${explicitChannel.name.toLowerCase()}`,
+          c.name.toLowerCase() === `#${String(explicitChannel.name || '').toLowerCase()}`,
       );
       if (byDiscordId) {
         return { state: currentState, channelId: byDiscordId.id, discordChannelId: explicitChannel.id };
@@ -1292,7 +1401,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             {
               id: `ch-${explicitChannel.id}`,
               discordChannelId: explicitChannel.id,
-              name: `#${explicitChannel.name}`,
+              name: `#${explicitChannel.name || 'confessions'}`,
               topic: explicitChannel.topic || 'Discord confession channel',
               allowImages: true,
               allowReplies: true,
@@ -1311,17 +1420,30 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
 
     if (preferredInteractionChannelId) {
+      const configuredMatch = guildSettings.channels.find(
+        (c) =>
+          extractChannelDiscordId(c) === preferredInteractionChannelId ||
+          c.id === preferredInteractionChannelId,
+      );
+      if (configuredMatch) {
+        return {
+          state: currentState,
+          channelId: configuredMatch.id,
+          discordChannelId:
+            extractChannelDiscordId(configuredMatch) || preferredInteractionChannelId,
+        };
+      }
       const discCh = guild.channels.cache.get(preferredInteractionChannelId);
       if (discCh && discCh.isTextBased() && !discCh.isThread()) {
         const modLogClean = guildSettings.modLogChannelName.replace(/^#/, '').toLowerCase();
         const isModChannel =
           (guildSettings.modLogChannelId && discCh.id === guildSettings.modLogChannelId) ||
-          discCh.name.toLowerCase() === modLogClean;
+          String(discCh.name || '').toLowerCase() === modLogClean;
         if (!isModChannel) {
           const matched = guildSettings.channels.find(
             (c) =>
               extractChannelDiscordId(c) === discCh.id ||
-              c.name.replace(/^#/, '').toLowerCase() === discCh.name.toLowerCase(),
+              c.name.replace(/^#/, '').toLowerCase() === String(discCh.name || '').toLowerCase(),
           );
           if (matched) {
             return { state: currentState, channelId: matched.id, discordChannelId: discCh.id };
@@ -1336,7 +1458,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
                 {
                   id: `ch-${discCh.id}`,
                   discordChannelId: discCh.id,
-                  name: `#${discCh.name}`,
+                  name: `#${discCh.name || 'confessions'}`,
                   topic: 'Discord confession channel',
                   allowImages: true,
                   allowReplies: true,
@@ -1369,24 +1491,25 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
   }
 
   async function clearPreviousButtons(
-    channel: TextChannel,
+    channel: any,
     excludeMessageId: string,
     excludeConfessionId?: string,
   ) {
     try {
+      const botUserId = client.user?.id || clientId;
       const recent = await channel.messages.fetch({ limit: 30 }).catch(() => null);
       const editedIds = new Set<string>();
       if (recent) {
         for (const msg of recent.values()) {
           if (msg.id === excludeMessageId) continue;
-          if (msg.author.id !== client.user?.id) continue;
+          if (botUserId && msg.author.id !== botUserId) continue;
           if (msg.components.length === 0) continue;
           const isPollMessage = msg.components.some(
-            (row) =>
+            (row: any) =>
               'components' in row &&
               Array.isArray(row.components) &&
               row.components.some(
-                (comp) =>
+                (comp: any) =>
                   'customId' in comp &&
                   typeof comp.customId === 'string' &&
                   comp.customId.startsWith('vote_poll:'),
@@ -1713,7 +1836,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           sizeBytes,
           maxUploadBytes,
         );
-        const sent = await sendChannelMessageWithMedia((msgPayload) => targetChannel.send(msgPayload), {
+        const sent = await sendChannelMessageWithMedia<{ id: string }>(
+          (msgPayload) => targetChannel.send(msgPayload),
+          {
           embeds: [publicPayload.embed],
           components: [buildConfessionActionRow(confession.id)],
           files: publicPayload.files,
@@ -1753,7 +1878,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       if (!targetChannel) return {};
       const maxUploadBytes = getGuildMaxUploadBytes(guild);
       const pollPayload = buildPublicPollPayload(poll, sizeBytes, maxUploadBytes);
-      const sent = await sendChannelMessageWithMedia((msgPayload) => targetChannel.send(msgPayload), {
+      const sent = await sendChannelMessageWithMedia<{ id: string }>(
+        (msgPayload) => targetChannel.send(msgPayload),
+        {
         embeds: [pollPayload.embed],
         components: buildPollButtons(poll),
         files: pollPayload.files,
@@ -1843,7 +1970,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         });
       }
 
-      if (thread.archived) {
+      if (thread?.archived) {
         await thread.setArchived(false).catch(() => undefined);
       }
 
@@ -1884,7 +2011,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
   const DEFERRED_SLASH_COMMANDS = new Set(['setup', 'confess', 'reply', 'remove_member']);
 
-  async function handleSlashCommand(interaction: ChatInputCommandInteraction) {
+  async function handleSlashCommand(interaction: any) {
     if (DEFERRED_SLASH_COMMANDS.has(interaction.commandName) && !interaction.deferred && !interaction.replied) {
       await interaction.deferReply({ ephemeral: true });
     }
@@ -1925,8 +2052,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           return;
         }
         try {
-          const pickedConf = interaction.options.getChannel('confessions_channel') as TextChannel | null;
-          const pickedAudit = interaction.options.getChannel('audit_log_channel') as TextChannel | null;
+          const pickedConf = interaction.options.getChannel('confessions_channel') as any | null;
+          const pickedAudit = interaction.options.getChannel('audit_log_channel') as any | null;
 
           const preGuildSettings = resolveGuildContext(
             currentState,
@@ -1956,15 +2083,16 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
               : undefined) ||
             findTextChannel(interaction.guild, 'mod-audit-logs');
           if (!auditChannel) {
+            const botUserId = client.user?.id || clientId;
             const overwrites = [
               {
                 id: interaction.guild.roles.everyone.id,
                 deny: [PermissionFlagsBits.ViewChannel],
               },
-              ...(client.user?.id
+              ...(botUserId
                 ? [
                     {
-                      id: client.user.id,
+                      id: botUserId,
                       allow: [
                         PermissionFlagsBits.ViewChannel,
                         PermissionFlagsBits.SendMessages,
@@ -2729,7 +2857,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
   }
 
-  client.on('interactionCreate', async (interaction) => {
+  async function processDiscordInteraction(interaction: any) {
     if (processedInteractions.has(interaction.id)) {
       return;
     }
@@ -2762,13 +2890,19 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             return;
           }
           const preset = getDurationPresetByKey(picked);
+          const updatedDraft = preset
+            ? {
+                ...draft,
+                durationKey: preset.key,
+                durationSeconds: preset.seconds,
+                durationLabel: preset.label,
+              }
+            : draft;
           if (preset) {
-            draft.durationKey = preset.key;
-            draft.durationSeconds = preset.seconds;
-            draft.durationLabel = preset.label;
+            pendingPollDrafts.set(draftId, updatedDraft);
           }
           await interaction.update({
-            components: buildPollBuilderComponents(draft),
+            components: buildPollBuilderComponents(updatedDraft),
             flags: MessageFlags.IsComponentsV2,
           } as InteractionUpdateOptions);
           return;
@@ -2785,9 +2919,13 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             return;
           }
           const picked = interaction.values[0];
-          draft.voteVisibility = picked === 'during' ? 'during' : 'at_end';
+          const updatedDraft = {
+            ...draft,
+            voteVisibility: (picked === 'during' ? 'during' : 'at_end') as 'during' | 'at_end',
+          };
+          pendingPollDrafts.set(draftId, updatedDraft);
           await interaction.update({
-            components: buildPollBuilderComponents(draft),
+            components: buildPollBuilderComponents(updatedDraft),
             flags: MessageFlags.IsComponentsV2,
           } as InteractionUpdateOptions);
           return;
@@ -2918,11 +3056,14 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             return;
           }
           const idx = Number.parseInt(rawIdx, 10);
-          if (!Number.isNaN(idx) && idx >= 0 && idx < draft.options.length) {
-            draft.options.splice(idx, 1);
+          const nextOptions = [...draft.options];
+          if (!Number.isNaN(idx) && idx >= 0 && idx < nextOptions.length) {
+            nextOptions.splice(idx, 1);
           }
+          const updatedDraft = { ...draft, options: nextOptions };
+          pendingPollDrafts.set(draftId, updatedDraft);
           await interaction.update({
-            components: buildPollBuilderComponents(draft),
+            components: buildPollBuilderComponents(updatedDraft),
             flags: MessageFlags.IsComponentsV2,
           } as InteractionUpdateOptions);
           return;
@@ -3347,15 +3488,19 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             });
             return;
           }
-          draft.options.push(optionLabel.slice(0, 80));
+          const updatedDraft = {
+            ...draft,
+            options: [...draft.options, optionLabel.slice(0, 80)],
+          };
+          pendingPollDrafts.set(draftId, updatedDraft);
           if (interaction.isFromMessage()) {
             await interaction.update({
-              components: buildPollBuilderComponents(draft),
+              components: buildPollBuilderComponents(updatedDraft),
               flags: MessageFlags.IsComponentsV2,
             } as InteractionUpdateOptions);
           } else {
             await interaction.reply({
-              components: buildPollBuilderComponents(draft),
+              components: buildPollBuilderComponents(updatedDraft),
               flags: [MessageFlags.Ephemeral, MessageFlags.IsComponentsV2],
             });
           }
@@ -3381,17 +3526,21 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             });
             return;
           }
-          draft.durationKey = 'custom';
-          draft.durationSeconds = parsed.seconds;
-          draft.durationLabel = parsed.label;
+          const updatedDraft = {
+            ...draft,
+            durationKey: 'custom',
+            durationSeconds: parsed.seconds,
+            durationLabel: parsed.label,
+          };
+          pendingPollDrafts.set(draftId, updatedDraft);
           if (interaction.isFromMessage()) {
             await interaction.update({
-              components: buildPollBuilderComponents(draft),
+              components: buildPollBuilderComponents(updatedDraft),
               flags: MessageFlags.IsComponentsV2,
             } as InteractionUpdateOptions);
           } else {
             await interaction.reply({
-              components: buildPollBuilderComponents(draft),
+              components: buildPollBuilderComponents(updatedDraft),
               flags: [MessageFlags.Ephemeral, MessageFlags.IsComponentsV2],
             });
           }
@@ -3742,10 +3891,16 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         });
       }
     }
+  }
+
+  client.on('interactionCreate', (interaction) => {
+    void processDiscordInteraction(interaction);
   });
 
   let disconnectedSinceMs: number | null = Date.now();
   let lastReconnectAttemptMs = 0;
+  let rateLimitedUntilMs = 0;
+  let rateLimitStreak = 0;
   let loginInProgress = false;
   let commandsSynced = false;
 
@@ -3764,6 +3919,11 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
   });
 
   client.rest.on('rateLimited', (info) => {
+    const resetMs = Math.max(5_000, Number(info.timeToReset) || 30_000);
+    if (info.global) {
+      rateLimitedUntilMs = Math.max(rateLimitedUntilMs, Date.now() + resetMs + 2_000);
+      status.rateLimitedUntil = new Date(rateLimitedUntilMs).toISOString();
+    }
     console.warn(`[VeilGuard] Discord REST rate-limited: ${info.route} (${info.timeToReset}ms)`);
   });
 
@@ -3791,6 +3951,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     status.discordConnected = client.isReady();
     status.lastSyncAt = new Date().toISOString();
     disconnectedSinceMs = null;
+    rateLimitedUntilMs = 0;
+    rateLimitStreak = 0;
+    status.rateLimitedUntil = null;
   });
 
   client.on('shardReady', () => {
@@ -3798,6 +3961,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     status.guildCount = client.guilds.cache.size;
     status.lastSyncAt = new Date().toISOString();
     disconnectedSinceMs = null;
+    rateLimitedUntilMs = 0;
+    rateLimitStreak = 0;
+    status.rateLimitedUntil = null;
   });
 
   async function syncConnectedGuildChannels(guild: Guild, prevState: BotState): Promise<BotState> {
@@ -3831,7 +3997,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
   const memberSyncInFlight = new Map<string, Promise<GuildMemberSyncResult>>();
 
   function toIncomingMemberSnapshots(
-    members: Iterable<import('discord.js').GuildMember>,
+    members: Iterable<any>,
   ): IncomingGuildMemberSnapshot[] {
     const list: IncomingGuildMemberSnapshot[] = [];
     for (const gm of members) {
@@ -3840,9 +4006,10 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         id: gm.user.id,
         username: gm.user.username,
         displayName: gm.displayName || gm.user.displayName || gm.user.username,
-        avatarUrl: gm.user.displayAvatarURL(),
-        joinedAt: gm.joinedAt ? gm.joinedAt.toISOString() : undefined,
-        accountCreatedAt: gm.user.createdAt ? gm.user.createdAt.toISOString() : undefined,
+        avatarUrl: typeof gm.user.displayAvatarURL === 'function' ? gm.user.displayAvatarURL() : undefined,
+        joinedAt: gm.joinedAt instanceof Date ? gm.joinedAt.toISOString() : undefined,
+        accountCreatedAt:
+          gm.user.createdAt instanceof Date ? gm.user.createdAt.toISOString() : undefined,
         isBot: false,
       });
     }
@@ -3898,7 +4065,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         };
       }
 
-      if (!client.isReady()) {
+      if (!useHttpInteractionsOnly && !client.isReady()) {
         return {
           ok: false,
           source: 'unavailable',
@@ -3947,7 +4114,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           cached: false,
           cooldownRemainingSec: Math.ceil(MEMBER_SYNC_COOLDOWN_MS / 1000),
           lastSyncedAt: new Date().toISOString(),
-          notice: `Synced ${snapshots.length} Discord member(s) from ${guild.name} (${upserted.addedCount} new, ${upserted.updatedCount} updated).`,
+          notice: `Synced ${snapshots.length} Discord member(s) from ${guild.name || guildId} (${upserted.addedCount} new, ${upserted.updatedCount} updated).`,
         };
       } catch (err) {
         const snapshots = toIncomingMemberSnapshots(guild.members.cache.values());
@@ -3981,6 +4148,81 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     });
     memberSyncInFlight.set(guildId, flightPromise);
     return flightPromise;
+  }
+
+  async function syncSlashCommands(): Promise<{
+    ok: boolean;
+    scope: 'guild' | 'global' | 'none';
+    guildCount: number;
+    commandCount: number;
+    error?: string;
+  }> {
+    let appId = client.user?.id || clientId;
+    if (!appId) {
+      try {
+        const appInfo = (await restClient.get(Routes.oauth2CurrentApplication())) as { id?: string };
+        if (appInfo?.id) {
+          appId = appInfo.id;
+          status.clientId = appInfo.id;
+        }
+      } catch {
+        // ignore if lookup fails
+      }
+    }
+    if (!appId) {
+      return {
+        ok: false,
+        scope: 'none',
+        guildCount: 0,
+        commandCount: 0,
+        error: 'DISCORD_CLIENT_ID is required to register slash commands.',
+      };
+    }
+
+    const stateGuildIds = (callbacks.getState().guildConfigs || [])
+      .map((g) => g.guildId)
+      .filter((id) => /^\d{15,22}$/.test(id));
+    const targetGuildIds = Array.from(new Set([...configuredGuildIds, ...stateGuildIds]));
+
+    try {
+      if (targetGuildIds.length > 0) {
+        for (const targetGuildId of targetGuildIds) {
+          await restClient.put(Routes.applicationGuildCommands(appId, targetGuildId), {
+            body: SLASH_COMMANDS,
+          });
+        }
+        status.lastSyncAt = new Date().toISOString();
+        console.log(
+          `[VeilGuard] Registered ${SLASH_COMMANDS.length} slash commands for ${targetGuildIds.length} guild(s)`,
+        );
+        return {
+          ok: true,
+          scope: 'guild',
+          guildCount: targetGuildIds.length,
+          commandCount: SLASH_COMMANDS.length,
+        };
+      }
+
+      await restClient.put(Routes.applicationCommands(appId), { body: SLASH_COMMANDS });
+      status.lastSyncAt = new Date().toISOString();
+      console.log(`[VeilGuard] Registered ${SLASH_COMMANDS.length} global slash commands`);
+      return {
+        ok: true,
+        scope: 'global',
+        guildCount: 0,
+        commandCount: SLASH_COMMANDS.length,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Slash command registration failed.';
+      console.error('[VeilGuard] Slash command registration failed:', err);
+      return {
+        ok: false,
+        scope: targetGuildIds.length > 0 ? 'guild' : 'global',
+        guildCount: targetGuildIds.length,
+        commandCount: 0,
+        error: message,
+      };
+    }
   }
 
   client.on('guildMemberAdd', (member) => {
@@ -4028,6 +4270,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     status.lastSyncAt = new Date().toISOString();
     status.mode = 'live_discord';
     disconnectedSinceMs = null;
+    rateLimitedUntilMs = 0;
+    rateLimitStreak = 0;
+    status.rateLimitedUntil = null;
     loginInProgress = false;
     console.log(`[VeilGuard] Discord ready as ${status.botTag} (${status.guildCount} guild(s))`);
 
@@ -4046,49 +4291,51 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
     }
 
-    const appId = status.clientId;
-    if (appId && !commandsSynced) {
+    if (!commandsSynced) {
       commandsSynced = true;
-      try {
-        const rest = new REST({ version: '10', timeout: 20_000 }).setToken(token);
-        if (configuredGuildIds.length > 0) {
-          for (const targetGuildId of configuredGuildIds) {
-            await rest.put(Routes.applicationGuildCommands(appId, targetGuildId), {
-              body: SLASH_COMMANDS,
-            });
-          }
-        } else {
-          await rest.put(Routes.applicationCommands(appId), { body: SLASH_COMMANDS });
-        }
-        console.log(`[VeilGuard] Registered ${SLASH_COMMANDS.length} slash commands for ${status.botTag}`);
-      } catch (err) {
+      const cmdRes = await syncSlashCommands();
+      if (!cmdRes.ok) {
         commandsSynced = false;
-        console.error('[VeilGuard] Slash command registration failed:', err);
       }
     }
   });
 
   async function attemptDiscordLogin(reason: string) {
+    if (useHttpInteractionsOnly) return;
     if (loginInProgress) return;
+    if (Date.now() < rateLimitedUntilMs) return;
     loginInProgress = true;
     lastReconnectAttemptMs = Date.now();
     try {
       console.log(`[VeilGuard] Starting Discord login (${reason})...`);
       try {
-        const gwRes = await fetch('https://discord.com/api/v10/gateway/bot', {
+        const apiRoot = discordApiBase || 'https://discord.com/api';
+        const gwRes = await fetch(`${apiRoot.replace(/\/+$/, '')}/v10/gateway/bot`, {
           headers: { Authorization: `Bot ${token}` },
           signal: AbortSignal.timeout(10_000),
         });
-        const retryAfter = gwRes.headers.get('retry-after');
+        const retryAfterRaw = gwRes.headers.get('retry-after');
         const cfRay = gwRes.headers.get('cf-ray');
         console.log(
           `[VeilGuard] Discord /gateway/bot HTTP ${gwRes.status}` +
-            (retryAfter ? ` retry-after=${retryAfter}s` : '') +
+            (retryAfterRaw ? ` retry-after=${retryAfterRaw}s` : '') +
             (cfRay ? ` cf-ray=${cfRay}` : ''),
         );
         if (gwRes.status === 429) {
+          const parsedRetrySec = retryAfterRaw ? Number.parseFloat(retryAfterRaw) : NaN;
+          rateLimitStreak = Math.min(rateLimitStreak + 1, 5);
+          const fallbackSec = Math.min(900, 60 * 2 ** (rateLimitStreak - 1));
+          const waitSec =
+            Number.isFinite(parsedRetrySec) && parsedRetrySec > 0
+              ? Math.max(parsedRetrySec + 5, 60)
+              : fallbackSec;
+          rateLimitedUntilMs = Date.now() + waitSec * 1000;
+          status.rateLimitedUntil = new Date(rateLimitedUntilMs).toISOString();
           const bodySnippet = (await gwRes.text().catch(() => '')).slice(0, 200);
-          console.error('[VeilGuard] Discord/Cloudflare 429 rate limit on Render IP:', bodySnippet);
+          console.error(
+            `[VeilGuard] Discord/Cloudflare 429 rate limit — pausing reconnects for ${Math.ceil(waitSec)}s:`,
+            bodySnippet,
+          );
           return;
         }
       } catch (preflightErr) {
@@ -4109,40 +4356,60 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
   }
 
-  const gatewayWatchdog = setInterval(async () => {
-    if (client.isReady()) {
-      disconnectedSinceMs = null;
-      status.discordConnected = true;
-      return;
-    }
-    status.discordConnected = false;
-    if (loginInProgress) {
-      return;
-    }
-    const now = Date.now();
-    if (disconnectedSinceMs === null) {
-      disconnectedSinceMs = now;
-      return;
-    }
-    if (now - disconnectedSinceMs > 45_000 && now - lastReconnectAttemptMs > 60_000) {
-      console.warn('[VeilGuard] Discord gateway offline for >45s — reconnecting...');
-      try {
-        await client.destroy();
-      } catch {
-        // ignore destroy errors during reconnect
-      }
-      await attemptDiscordLogin('watchdog');
-    }
-  }, 30_000);
-  gatewayWatchdog.unref();
+  let gatewayWatchdog: NodeJS.Timeout | null = null;
 
-  void attemptDiscordLogin('startup');
+  if (useHttpInteractionsOnly) {
+    status.mode = 'http_interactions';
+    status.discordConnected = Boolean(token && publicKey);
+    status.interactionsEndpointReady = Boolean(publicKey);
+    status.lastSyncAt = new Date().toISOString();
+    console.log(
+      '[VeilGuard] Discord HTTP Interactions mode ACTIVE (zero Gateway login, zero /gateway/bot 429 risk).',
+    );
+    if (!process.env.VERCEL && clientId) {
+      void syncSlashCommands();
+    }
+  } else {
+    gatewayWatchdog = setInterval(async () => {
+      if (client.isReady()) {
+        disconnectedSinceMs = null;
+        status.discordConnected = true;
+        return;
+      }
+      status.discordConnected = false;
+      if (loginInProgress || Date.now() < rateLimitedUntilMs) {
+        return;
+      }
+      const now = Date.now();
+      if (disconnectedSinceMs === null) {
+        disconnectedSinceMs = now;
+        return;
+      }
+      if (now - disconnectedSinceMs > 45_000 && now - lastReconnectAttemptMs > 60_000) {
+        console.warn('[VeilGuard] Discord gateway offline for >45s — reconnecting...');
+        try {
+          await client.destroy();
+        } catch {
+          // ignore destroy errors during reconnect
+        }
+        await attemptDiscordLogin('watchdog');
+      }
+    }, 30_000);
+    gatewayWatchdog.unref();
+
+    void attemptDiscordLogin('startup');
+  }
+
+  const isDiscordActionReady = () =>
+    useHttpInteractionsOnly ? Boolean(token) : client.isReady() || Boolean(token);
 
   return {
     getStatus: () => ({
       ...status,
-      discordConnected: client.isReady(),
-      guildCount: client.guilds.cache.size || status.guildCount,
+      discordConnected: useHttpInteractionsOnly ? Boolean(token && publicKey) : client.isReady(),
+      guildCount: useHttpInteractionsOnly
+        ? callbacks.getState().guildConfigs?.length || configuredGuildIds.length || 1
+        : client.guilds.cache.size || status.guildCount,
     }),
     listGuildTextChannels: async (guildId: string) => {
       try {
@@ -4151,7 +4418,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           if (guild) {
             const fetched = await guild.channels.fetch().catch(() => guild.channels.cache);
             const channels = formatRawDiscordTextChannels(
-              Array.from(fetched.values()).map((ch) =>
+              Array.from(fetched.values()).map((ch: any) =>
                 ch
                   ? {
                       id: ch.id,
@@ -4167,27 +4434,19 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             return { source: 'discord', guildName: guild.name, channels };
           }
         }
-        const chRes = await fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}/channels`, {
-          headers: { Authorization: `Bot ${token}` },
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (chRes.ok) {
-          const raw = (await chRes.json()) as RawDiscordChannelLike[];
-          let guildName: string | undefined;
-          const guildRes = await fetch(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId)}`, {
-            headers: { Authorization: `Bot ${token}` },
-            signal: AbortSignal.timeout(8_000),
-          }).catch(() => null);
-          if (guildRes && guildRes.ok) {
-            const gJson = (await guildRes.json().catch(() => null)) as { name?: string } | null;
-            guildName = gJson?.name;
-          }
-          return {
-            source: 'discord',
-            guildName,
-            channels: formatRawDiscordTextChannels(raw),
-          };
+        const raw = (await restClient.get(Routes.guildChannels(guildId))) as RawDiscordChannelLike[];
+        let guildName: string | undefined;
+        const gJson = (await restClient.get(Routes.guild(guildId)).catch(() => null)) as {
+          name?: string;
+        } | null;
+        if (gJson?.name) {
+          guildName = gJson.name;
         }
+        return {
+          source: 'discord',
+          guildName,
+          channels: formatRawDiscordTextChannels(raw),
+        };
       } catch (err) {
         console.warn('[VeilGuard] Failed fetching Discord channels for guild', guildId, err);
       }
@@ -4195,20 +4454,102 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     },
     syncGuildMembers,
     getMemberSyncInfo,
+    syncSlashCommands,
+    handleHttpInteraction: async ({ signature, timestamp, rawBody, body }) => {
+      if (!publicKey) {
+        return {
+          status: 500,
+          body: { error: 'DISCORD_PUBLIC_KEY is not configured on the server.' },
+        };
+      }
+      const valid = verifyDiscordSignature({
+        publicKeyHex: publicKey,
+        signatureHex: signature,
+        timestamp,
+        rawBody,
+      });
+      if (!valid) {
+        return { status: 401, body: { error: 'Invalid Discord request signature.' } };
+      }
+
+      if (Number(body?.type) === 1) {
+        return { status: 200, body: { type: 1 } };
+      }
+
+      const appId = String(body?.application_id || clientId || '');
+      const guildIdStr = body?.guild_id ? String(body.guild_id) : '';
+      const knownCfg = guildIdStr
+        ? callbacks.getState().guildConfigs?.find((g) => g.guildId === guildIdStr)
+        : undefined;
+      const knownGuild = guildIdStr
+        ? restGuildCache.get(guildIdStr) ||
+          createRestGuild(restClient, {
+            id: guildIdStr,
+            name: body?.guild?.name || knownCfg?.guildName,
+            premiumTier: body?.guild?.premium_tier ?? 0,
+          })
+        : undefined;
+      if (guildIdStr && knownGuild && !restGuildCache.has(guildIdStr)) {
+        restGuildCache.set(guildIdStr, knownGuild);
+      }
+
+      const bridge = createHttpInteractionBridge({
+        raw: body,
+        rest: restClient,
+        applicationId: appId,
+        resolveGuildInfo: (id) => resolveDiscordGuild(id),
+        knownGuild,
+      });
+
+      const executionPromise = processDiscordInteraction(bridge.interaction).then(async () => {
+        if (!bridge.hasSentInitialResponse()) {
+          await bridge.interaction.reply({
+            content: 'Action completed.',
+            ephemeral: true,
+          });
+        }
+        if (activeBackgroundTasks.size > 0) {
+          await Promise.allSettled(Array.from(activeBackgroundTasks));
+        }
+      });
+
+      let fallbackTimer: NodeJS.Timeout | null = null;
+      const timeoutFallback = new Promise<Record<string, any>>((resolve) => {
+        fallbackTimer = setTimeout(() => {
+          if (!bridge.hasSentInitialResponse()) {
+            void bridge.interaction.deferReply({ ephemeral: true });
+          }
+          resolve({ type: 5, data: { flags: MessageFlags.Ephemeral } });
+        }, 2_400);
+      });
+
+      const initialBody = await Promise.race([
+        bridge.initialResponsePromise.finally(() => {
+          if (fallbackTimer) clearTimeout(fallbackTimer);
+        }),
+        timeoutFallback,
+      ]);
+      status.lastSyncAt = new Date().toISOString();
+      return {
+        status: 200,
+        body: initialBody,
+        backgroundTask: executionPromise,
+      };
+    },
     notifySimulatorConfessionAudit: async (confession, author) => {
-      if (!client.isReady()) return;
+      if (!isDiscordActionReady()) return;
       await sendAdminAuditLog(confession, null, undefined, author);
     },
     notifySimulatorReplyAudit: async (reply, targetConf, author) => {
-      if (!client.isReady()) return;
+      if (!isDiscordActionReady()) return;
       await sendReplyAuditLog(reply, targetConf, null, undefined, author);
     },
     notifySimulatorPollAudit: async (poll, author) => {
-      if (!client.isReady()) return;
+      if (!isDiscordActionReady()) return;
       await sendPollAuditLog(poll, null, undefined, author);
     },
     publishConfessionToGuild: async (confession: Confession) => {
-      if (!status.discordConnected) return;
+      if (!isDiscordActionReady()) return;
       const targetGuild = await resolveDiscordGuild(confession.guildId);
       if (!targetGuild) return;
       const { messageId, channelId } = await postConfessionToDiscordChannel(confession, targetGuild);
@@ -4225,7 +4566,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
     },
     markConfessionRemovedInGuild: async (confession: Confession) => {
-      if (!status.discordConnected || !confession.discordMessageId) return;
+      if (!isDiscordActionReady() || !confession.discordMessageId) return;
       const guild = await resolveDiscordGuild(confession.guildId);
       if (!guild) return;
       const ch = await resolveGuildTextChannel(guild, confession.discordChannelId, confession.channelName);
@@ -4245,7 +4586,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
     },
     syncClosedPolls: async (closedPolls: Poll[]) => {
-      if (!status.discordConnected) return;
+      if (!isDiscordActionReady()) return;
       for (const poll of closedPolls) {
         if (!poll.discordMessageId) continue;
         const guild = await resolveDiscordGuild(poll.guildId);
@@ -4264,7 +4605,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
     },
     kickGuildMember: async (userId: string, reason: string, targetGuildId?: string) => {
-      if (!status.discordConnected) {
+      if (!isDiscordActionReady()) {
         return { executedInDiscord: false, note: 'Removed in dashboard & simulator state.' };
       }
       const guild = await resolveDiscordGuild(targetGuildId);
@@ -4274,7 +4615,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       try {
         const member = await guild.members.fetch(userId);
         await member.kick(reason);
-        return { executedInDiscord: true, note: `Kicked from Discord server "${guild.name}".` };
+        return { executedInDiscord: true, note: `Kicked from Discord server "${guild.name || guild.id}".` };
       } catch (err) {
         return {
           executedInDiscord: false,
@@ -4283,7 +4624,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
     },
     stop: async () => {
-      clearInterval(gatewayWatchdog);
+      if (gatewayWatchdog) clearInterval(gatewayWatchdog);
       await client.destroy();
     },
   };

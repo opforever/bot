@@ -230,6 +230,17 @@ export const botApi = {
       body: JSON.stringify({ guildId, settings, adminId, nextConfessionNumber }),
     }),
 
+  syncSlashCommands: () =>
+    requestJson<{
+      ok: boolean;
+      scope: 'guild' | 'global' | 'none';
+      guildCount: number;
+      commandCount: number;
+      error?: string;
+    }>('/api/discord/sync-commands', {
+      method: 'POST',
+    }),
+
   resetDemo: () =>
     requestJson<{ ok: boolean; state: BotState }>('/api/reset-demo', {
       method: 'POST',

@@ -234,6 +234,26 @@ export interface GuildConfigEntry {
   settings: BotSettings;
 }
 
+export interface PendingPollDraft {
+  id: string;
+  userId: string;
+  guildId?: string;
+  channelId: string;
+  discordChannelId?: string;
+  question: string;
+  options: string[];
+  durationKey: string;
+  durationSeconds: number;
+  durationLabel: string;
+  voteVisibility: PollVoteVisibility;
+  imageUrl?: string;
+  attachmentName?: string;
+  attachmentContentType?: string;
+  attachmentSize?: number;
+  customColor?: string;
+  createdAtMs: number;
+}
+
 export interface BotRuntimeStatus {
   discordConnected: boolean;
   botTag: string | null;
@@ -241,7 +261,9 @@ export interface BotRuntimeStatus {
   guildCount: number;
   commandsRegistered: number;
   lastSyncAt: string | null;
-  mode: 'live_discord' | 'simulator_and_api';
+  mode: 'live_discord' | 'http_interactions' | 'simulator_and_api';
+  interactionsEndpointReady?: boolean;
+  rateLimitedUntil?: string | null;
 }
 
 export interface BotState {
@@ -256,6 +278,7 @@ export interface BotState {
   polls: Poll[];
   reports: Report[];
   moderationLogs: ModerationLog[];
+  pollDrafts?: PendingPollDraft[];
 }
 
 export interface EngineResult<T = unknown> {

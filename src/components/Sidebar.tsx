@@ -196,9 +196,11 @@ export function Sidebar({
         )}
 
         <p className="text-[11px] text-slate-400 truncate">
-          {runtime.discordConnected
-            ? `Connected: ${runtime.botTag}`
-            : `${guildName} · All features free`}
+          {runtime.mode === 'http_interactions' && runtime.discordConnected
+            ? 'HTTP Interactions Active'
+            : runtime.discordConnected
+              ? `Connected: ${runtime.botTag}`
+              : `${guildName} · All features free`}
         </p>
       </div>
 
