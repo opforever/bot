@@ -5,13 +5,13 @@ import {
   MIN_POLL_DURATION_SECONDS,
   formatDurationLabel,
   isPollExpired,
-} from '../utils/poll';
+} from '../utils/poll.js';
 import {
   ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID,
   ROBLOXISTAN_DEFAULT_LOG_CHANNEL_ID,
   ROBLOXISTAN_GUILD_ID,
   ROBLOXISTAN_GUILD_NAME,
-} from './seed';
+} from './seed.js';
 import type {
   AuditLogRule,
   BotSettings,
@@ -29,7 +29,7 @@ import type {
   PollVoteVisibility,
   Report,
   UserAuditLogMode,
-} from './types';
+} from './types.js';
 
 export const AUDIT_EXEMPT_AUTHOR_ID = 'audit-exempt';
 export const AUDIT_EXEMPT_USERNAME = 'hidden';

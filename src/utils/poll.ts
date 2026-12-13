@@ -1,4 +1,4 @@
-import type { Poll, PollVoteVisibility } from '../bot/types';
+import type { Poll, PollVoteVisibility } from '../bot/types.js';
 
 export interface PollDurationPreset {
   key: string;

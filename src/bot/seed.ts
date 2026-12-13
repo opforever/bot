@@ -1,4 +1,4 @@
-import type { BotState } from './types';
+import type { BotState } from './types.js';
 
 export const BOT_EMBLEM_URL = '/src/assets/images/bot_emblem_1797013150888.jpg';
 

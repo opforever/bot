@@ -4,7 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { waitUntil } from '@vercel/functions';
-import { startDiscordBot, type DiscordBotHandle } from './bot/discordClient';
+import { startDiscordBot, type DiscordBotHandle } from './bot/discordClient.js';
 import {
   banMemberFromConfessions,
   closeExpiredPolls,
@@ -28,16 +28,16 @@ import {
   unbanMemberFromConfessions,
   updateSettings,
   votePoll,
-} from './bot/engine';
-import { createMediaProxyHandler } from './bot/mediaProxy';
-import { createInitialSeedState } from './bot/seed';
+} from './bot/engine.js';
+import { createMediaProxyHandler } from './bot/mediaProxy.js';
+import { createInitialSeedState } from './bot/seed.js';
 import {
   SupabaseStore,
   getSupabaseConfigFromEnv,
   loadInitialBotState,
   migratePersistedState,
-} from './bot/supabaseStore';
-import type { BotState, DiscordTextChannelInfo } from './bot/types';
+} from './bot/supabaseStore.js';
+import type { BotState, DiscordTextChannelInfo } from './bot/types.js';
 
 export interface VeilGuardRuntime {
   app: express.Express;

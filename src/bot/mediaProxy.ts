@@ -4,7 +4,7 @@ import {
   type SupabaseStore,
   sanitizeMediaContentType,
   validateStorageObjectPath,
-} from './supabaseStore';
+} from './supabaseStore.js';
 
 export function createMediaProxyHandler(options: {
   getSupabaseStore: () => SupabaseStore | null;

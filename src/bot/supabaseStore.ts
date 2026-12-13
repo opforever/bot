@@ -1,9 +1,9 @@
-import { applyPresetGuildDefaults, getNormalizedGuildConfigs } from './engine';
+import { applyPresetGuildDefaults, getNormalizedGuildConfigs } from './engine.js';
 import {
   DEFAULT_TEST_GUILD_ID,
   ROBLOXISTAN_GUILD_ID,
   createInitialSeedState,
-} from './seed';
+} from './seed.js';
 import type {
   BotState,
   Confession,
@@ -13,7 +13,7 @@ import type {
   ModerationLog,
   Poll,
   Report,
-} from './types';
+} from './types.js';
 
 export const SUPABASE_TABLES = [
   'veilguard_state',

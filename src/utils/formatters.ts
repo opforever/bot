@@ -1,4 +1,4 @@
-import type { Confession } from '../bot/types';
+import type { Confession } from '../bot/types.js';
 
 export function formatShortTimestamp(iso: string): string {
   const date = new Date(iso);

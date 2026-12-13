@@ -43,14 +43,14 @@ import {
   isPollExpired,
   parseCustomPollDuration,
   shouldRevealPollVotes,
-} from '../utils/poll';
-import { classifyMediaKind, inferAttachmentFileName, type MediaKind } from '../utils/media';
+} from '../utils/poll.js';
+import { classifyMediaKind, inferAttachmentFileName, type MediaKind } from '../utils/media.js';
 import {
   createHttpInteractionBridge,
   createRestGuild,
   verifyDiscordSignature,
   type RestGuildWrapper,
-} from './discordHttp';
+} from './discordHttp.js';
 import {
   AUDIT_EXEMPT_AUTHOR_ID,
   banMemberFromConfessions,
@@ -75,7 +75,7 @@ import {
   upsertGuildMembersDirectory,
   votePoll,
   type IncomingGuildMemberSnapshot,
-} from './engine';
+} from './engine.js';
 import type {
   BotRuntimeStatus,
   BotState,
@@ -85,7 +85,7 @@ import type {
   GuildMember,
   PendingPollDraft,
   Poll,
-} from './types';
+} from './types.js';
 
 export interface AuthorAuditOverride {
   id: string;
