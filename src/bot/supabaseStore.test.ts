@@ -206,6 +206,16 @@ test('getSupabaseConfigFromEnv validates required keys, URL syntax, and trailing
     serviceRoleKey: 'srv_key_123',
     stateId: 'prod-bot',
   });
+
+  const withRestSuffix = getSupabaseConfigFromEnv({
+    SUPABASE_URL: '"https://demo-proj.supabase.co/rest/v1/"',
+    SUPABASE_SERVICE_ROLE_KEY: '"srv_key_123"',
+  });
+  assert.deepEqual(withRestSuffix, {
+    url: 'https://demo-proj.supabase.co',
+    serviceRoleKey: 'srv_key_123',
+    stateId: 'default',
+  });
 });
 
 test('supabase/schema.sql defines all 8 required tables with Row Level Security enabled', () => {

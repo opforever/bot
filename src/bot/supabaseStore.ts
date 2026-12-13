@@ -77,10 +77,12 @@ export function getSupabaseConfigFromEnv(
     throw new Error('SUPABASE_URL must use https:// (or http:// for local Supabase CLI).');
   }
 
+  const cleanPathname = parsed.pathname.replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
+
   return {
-    url: parsed.origin + parsed.pathname.replace(/\/+$/, ''),
+    url: parsed.origin + cleanPathname,
     serviceRoleKey: rawKey,
-    stateId: env.SUPABASE_STATE_ID?.trim() || 'default',
+    stateId: stripOuterQuotes(env.SUPABASE_STATE_ID) || 'default',
   };
 }
 
@@ -473,7 +475,7 @@ export class SupabaseStore {
   private waitResolvers: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
 
   constructor(options: SupabaseStoreOptions) {
-    this.url = options.url.replace(/\/+$/, '');
+    this.url = options.url.replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
     this.serviceRoleKey = options.serviceRoleKey;
     this.stateId = options.stateId || 'default';
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
@@ -528,8 +530,14 @@ export class SupabaseStore {
         };
       }
       const msg = await this.parseErrorMessage(res);
-      if (res.status === 404 || /does not exist|not find the table|PGRST205|42P01/i.test(msg)) {
+      if (/does not exist|not find the table|PGRST205|42P01/i.test(msg)) {
         missingTables.push(table);
+      } else if (res.status === 404) {
+        return {
+          ok: false,
+          missingTables,
+          error: `Supabase endpoint returned 404 on ${table}. Check that SUPABASE_URL is your base project URL (https://<project-ref>.supabase.co).`,
+        };
       } else {
         return {
           ok: false,
