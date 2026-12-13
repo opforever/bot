@@ -12,7 +12,7 @@ import {
   UserX,
   X,
 } from 'lucide-react';
-import { getMemberGuildStatus } from '../bot/engine';
+import { AUDIT_EXEMPT_AUTHOR_ID, getMemberGuildStatus } from '../bot/engine';
 import type { BotState, Confession, GuildMember } from '../bot/types';
 import { buildAuditCsv, formatAccountAgeDays, formatShortTimestamp } from '../utils/formatters';
 import { Avatar } from './Avatar';
@@ -379,7 +379,10 @@ export function AuditFeedView({
               </div>
             ) : (
               filteredReplies.map((rep) => {
-                const member = memberMap.get(rep.authorId);
+                const isExempt = Boolean(
+                  rep.auditExcludedFromWeb || rep.authorId === AUDIT_EXEMPT_AUTHOR_ID,
+                );
+                const member = isExempt ? undefined : memberMap.get(rep.authorId);
                 const memberStatus = member
                   ? getMemberGuildStatus(member, activeGuildId, activeGuildId)
                   : null;
@@ -420,41 +423,53 @@ export function AuditFeedView({
                     </div>
 
                     <div className="lg:col-span-3 flex items-start gap-3 min-w-0">
-                      <Avatar src={rep.authorAvatarUrl} name={rep.authorDisplayName} size="md" />
+                      <Avatar
+                        src={isExempt ? '' : rep.authorAvatarUrl}
+                        name={isExempt ? 'Anonymous' : rep.authorDisplayName}
+                        size="md"
+                      />
                       <div className="min-w-0 space-y-0.5">
                         <div className="text-sm font-semibold text-slate-100 truncate">
-                          {rep.authorDisplayName}
+                          {isExempt ? 'Anonymous (Audit Exempt)' : rep.authorDisplayName}
                         </div>
-                        <div className="text-xs text-slate-300 font-mono truncate">
-                          @{rep.authorUsername}
-                        </div>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono tabular-nums">
-                          <span className="truncate">{rep.authorId}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyId(rep.authorId)}
-                            aria-label={`Copy Discord ID for ${rep.authorUsername}`}
-                            className="p-0.5 text-slate-400 hover:text-slate-200"
-                          >
-                            <Copy className="h-3 w-3" />
-                          </button>
-                          {copiedId === rep.authorId && (
-                            <span className="text-[11px] font-sans text-emerald-400 font-medium">
-                              Copied
-                            </span>
-                          )}
-                        </div>
-                        {memberStatus?.removedFromServer && (
-                          <div className="text-xs text-rose-400 font-medium">Removed from server</div>
-                        )}
-                        {!memberStatus?.removedFromServer && memberStatus?.confessionBanned && (
-                          <div className="text-xs text-amber-400 font-medium">Confess-banned</div>
+                        {isExempt ? (
+                          <div className="text-xs text-slate-400">
+                            Web author identity hidden by server rules
+                          </div>
+                        ) : (
+                          <>
+                            <div className="text-xs text-slate-300 font-mono truncate">
+                              @{rep.authorUsername}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono tabular-nums">
+                              <span className="truncate">{rep.authorId}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyId(rep.authorId)}
+                                aria-label={`Copy Discord ID for ${rep.authorUsername}`}
+                                className="p-0.5 text-slate-400 hover:text-slate-200"
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
+                              {copiedId === rep.authorId && (
+                                <span className="text-[11px] font-sans text-emerald-400 font-medium">
+                                  Copied
+                                </span>
+                              )}
+                            </div>
+                            {memberStatus?.removedFromServer && (
+                              <div className="text-xs text-rose-400 font-medium">Removed from server</div>
+                            )}
+                            {!memberStatus?.removedFromServer && memberStatus?.confessionBanned && (
+                              <div className="text-xs text-amber-400 font-medium">Confess-banned</div>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>
 
                     <div className="lg:col-span-2 flex flex-wrap lg:flex-col items-stretch gap-2">
-                      {!memberStatus?.confessionBanned && member?.role !== 'admin' && (
+                      {!isExempt && !memberStatus?.confessionBanned && member?.role !== 'admin' && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -474,7 +489,7 @@ export function AuditFeedView({
                           Confess-Ban
                         </button>
                       )}
-                      {!memberStatus?.removedFromServer && member?.role !== 'admin' && (
+                      {!isExempt && !memberStatus?.removedFromServer && member?.role !== 'admin' && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -506,7 +521,10 @@ export function AuditFeedView({
               </div>
             ) : (
               filteredPolls.map((poll) => {
-                const member = memberMap.get(poll.authorId);
+                const isExempt = Boolean(
+                  poll.auditExcludedFromWeb || poll.authorId === AUDIT_EXEMPT_AUTHOR_ID,
+                );
+                const member = isExempt ? undefined : memberMap.get(poll.authorId);
                 const memberStatus = member
                   ? getMemberGuildStatus(member, activeGuildId, activeGuildId)
                   : null;
@@ -591,33 +609,43 @@ export function AuditFeedView({
 
                     <div className="lg:col-span-3 flex items-start gap-3 min-w-0">
                       <Avatar
-                        src={member?.avatarUrl || ''}
-                        name={member?.displayName || poll.authorUsername}
+                        src={isExempt ? '' : member?.avatarUrl || ''}
+                        name={isExempt ? 'Anonymous' : member?.displayName || poll.authorUsername}
                         size="md"
                       />
                       <div className="min-w-0 space-y-0.5">
                         <div className="text-sm font-semibold text-slate-100 truncate">
-                          {member?.displayName || poll.authorUsername}
+                          {isExempt
+                            ? 'Anonymous (Audit Exempt)'
+                            : member?.displayName || poll.authorUsername}
                         </div>
-                        <div className="text-xs text-slate-300 font-mono truncate">
-                          @{poll.authorUsername}
-                        </div>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono tabular-nums">
-                          <span className="truncate">{poll.authorId}</span>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyId(poll.authorId)}
-                            aria-label={`Copy Discord ID for ${poll.authorUsername}`}
-                            className="p-0.5 text-slate-400 hover:text-slate-200"
-                          >
-                            <Copy className="h-3 w-3" />
-                          </button>
-                          {copiedId === poll.authorId && (
-                            <span className="text-[11px] font-sans text-emerald-400 font-medium">
-                              Copied
-                            </span>
-                          )}
-                        </div>
+                        {isExempt ? (
+                          <div className="text-xs text-slate-400">
+                            Web creator identity hidden by server rules
+                          </div>
+                        ) : (
+                          <>
+                            <div className="text-xs text-slate-300 font-mono truncate">
+                              @{poll.authorUsername}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono tabular-nums">
+                              <span className="truncate">{poll.authorId}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyId(poll.authorId)}
+                                aria-label={`Copy Discord ID for ${poll.authorUsername}`}
+                                className="p-0.5 text-slate-400 hover:text-slate-200"
+                              >
+                                <Copy className="h-3 w-3" />
+                              </button>
+                              {copiedId === poll.authorId && (
+                                <span className="text-[11px] font-sans text-emerald-400 font-medium">
+                                  Copied
+                                </span>
+                              )}
+                            </div>
+                          </>
+                        )}
                         <div className="text-xs text-slate-400">
                           Source: {poll.source === 'discord' ? 'Discord Bot' : 'Simulator'}
                         </div>
@@ -625,7 +653,7 @@ export function AuditFeedView({
                     </div>
 
                     <div className="lg:col-span-2 flex flex-wrap lg:flex-col items-stretch gap-2">
-                      {!memberStatus?.confessionBanned && member?.role !== 'admin' && (
+                      {!isExempt && !memberStatus?.confessionBanned && member?.role !== 'admin' && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -645,7 +673,7 @@ export function AuditFeedView({
                           Confess-Ban
                         </button>
                       )}
-                      {!memberStatus?.removedFromServer && member?.role !== 'admin' && (
+                      {!isExempt && !memberStatus?.removedFromServer && member?.role !== 'admin' && (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -716,11 +744,14 @@ export function AuditFeedView({
         ) : (
           <div className="divide-y divide-slate-800">
             {filteredConfessions.map((conf) => {
-              const member = memberMap.get(conf.authorId);
+              const isExempt = Boolean(
+                conf.auditExcludedFromWeb || conf.authorId === AUDIT_EXEMPT_AUTHOR_ID,
+              );
+              const member = isExempt ? undefined : memberMap.get(conf.authorId);
               const memberStatus = member
                 ? getMemberGuildStatus(member, activeGuildId, activeGuildId)
                 : null;
-              const ageDays = formatAccountAgeDays(conf.authorAccountCreatedAt);
+              const ageDays = isExempt ? null : formatAccountAgeDays(conf.authorAccountCreatedAt);
               const isBusy = busyId === conf.id;
 
               return (
@@ -813,41 +844,53 @@ export function AuditFeedView({
 
                   {/* Column 2: Unmasked Author Identity (3 cols) */}
                   <div className="lg:col-span-3 flex items-start gap-3 min-w-0">
-                    <Avatar src={conf.authorAvatarUrl} name={conf.authorDisplayName} size="md" />
+                    <Avatar
+                      src={isExempt ? '' : conf.authorAvatarUrl}
+                      name={isExempt ? 'Anonymous' : conf.authorDisplayName}
+                      size="md"
+                    />
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex items-center gap-1.5">
                         <span className="text-sm font-semibold text-slate-100 truncate">
-                          {conf.authorDisplayName}
+                          {isExempt ? 'Anonymous (Audit Exempt)' : conf.authorDisplayName}
                         </span>
                       </div>
-                      <div className="text-xs text-slate-300 font-mono truncate">
-                        @{conf.authorUsername}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono tabular-nums">
-                        <span className="truncate">{conf.authorId}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyId(conf.authorId)}
-                          aria-label={`Copy Discord ID for ${conf.authorUsername}`}
-                          className="p-0.5 text-slate-400 hover:text-slate-200"
-                        >
-                          <Copy className="h-3 w-3" />
-                        </button>
-                        {copiedId === conf.authorId && (
-                          <span className="text-[11px] font-sans text-emerald-400 font-medium">
-                            Copied
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-slate-400 tabular-nums">
-                        Account {ageDays}d old
-                        {memberStatus?.removedFromServer && (
-                          <span className="text-rose-400 font-medium"> · Removed from server</span>
-                        )}
-                        {!memberStatus?.removedFromServer && memberStatus?.confessionBanned && (
-                          <span className="text-amber-400 font-medium"> · Confess-banned</span>
-                        )}
-                      </div>
+                      {isExempt ? (
+                        <div className="text-xs text-slate-400">
+                          Web author identity hidden by server rules
+                        </div>
+                      ) : (
+                        <>
+                          <div className="text-xs text-slate-300 font-mono truncate">
+                            @{conf.authorUsername}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-xs text-slate-400 font-mono tabular-nums">
+                            <span className="truncate">{conf.authorId}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyId(conf.authorId)}
+                              aria-label={`Copy Discord ID for ${conf.authorUsername}`}
+                              className="p-0.5 text-slate-400 hover:text-slate-200"
+                            >
+                              <Copy className="h-3 w-3" />
+                            </button>
+                            {copiedId === conf.authorId && (
+                              <span className="text-[11px] font-sans text-emerald-400 font-medium">
+                                Copied
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-400 tabular-nums">
+                            Account {ageDays}d old
+                            {memberStatus?.removedFromServer && (
+                              <span className="text-rose-400 font-medium"> · Removed from server</span>
+                            )}
+                            {!memberStatus?.removedFromServer && memberStatus?.confessionBanned && (
+                              <span className="text-amber-400 font-medium"> · Confess-banned</span>
+                            )}
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -889,7 +932,7 @@ export function AuditFeedView({
                       </button>
                     )}
 
-                    {!memberStatus?.confessionBanned && member?.role !== 'admin' && (
+                    {!isExempt && !memberStatus?.confessionBanned && member?.role !== 'admin' && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -910,7 +953,7 @@ export function AuditFeedView({
                       </button>
                     )}
 
-                    {!memberStatus?.removedFromServer && member?.role !== 'admin' && (
+                    {!isExempt && !memberStatus?.removedFromServer && member?.role !== 'admin' && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -992,25 +1035,50 @@ export function AuditFeedView({
                   <div className="text-xs font-semibold text-slate-400">Unmasked Author</div>
                   <div className="flex items-center gap-3 pt-1">
                     <Avatar
-                      src={activeSelected.authorAvatarUrl}
-                      name={activeSelected.authorDisplayName}
+                      src={
+                        activeSelected.auditExcludedFromWeb ||
+                        activeSelected.authorId === AUDIT_EXEMPT_AUTHOR_ID
+                          ? ''
+                          : activeSelected.authorAvatarUrl
+                      }
+                      name={
+                        activeSelected.auditExcludedFromWeb ||
+                        activeSelected.authorId === AUDIT_EXEMPT_AUTHOR_ID
+                          ? 'Anonymous'
+                          : activeSelected.authorDisplayName
+                      }
                       size="md"
                     />
                     <div>
                       <div className="text-sm font-semibold text-slate-100">
-                        {activeSelected.authorDisplayName}
+                        {activeSelected.auditExcludedFromWeb ||
+                        activeSelected.authorId === AUDIT_EXEMPT_AUTHOR_ID
+                          ? 'Anonymous (Audit Exempt)'
+                          : activeSelected.authorDisplayName}
                       </div>
                       <div className="text-xs font-mono text-slate-300">
-                        @{activeSelected.authorUsername}
+                        {activeSelected.auditExcludedFromWeb ||
+                        activeSelected.authorId === AUDIT_EXEMPT_AUTHOR_ID
+                          ? 'Hidden by server audit rules'
+                          : `@${activeSelected.authorUsername}`}
                       </div>
                     </div>
                   </div>
                 </div>
                 <div className="space-y-1 text-xs text-slate-300 font-mono tabular-nums">
                   <div className="font-sans font-semibold text-slate-400">Account Metadata</div>
-                  <div>Discord ID: {activeSelected.authorId}</div>
-                  <div>Created: {activeSelected.authorAccountCreatedAt.slice(0, 10)}</div>
-                  <div>Joined Server: {activeSelected.authorJoinedAt.slice(0, 10)}</div>
+                  {activeSelected.auditExcludedFromWeb ||
+                  activeSelected.authorId === AUDIT_EXEMPT_AUTHOR_ID ? (
+                    <div className="font-sans text-slate-400">
+                      Author metadata excluded from Web logs by server rule.
+                    </div>
+                  ) : (
+                    <>
+                      <div>Discord ID: {activeSelected.authorId}</div>
+                      <div>Created: {activeSelected.authorAccountCreatedAt.slice(0, 10)}</div>
+                      <div>Joined Server: {activeSelected.authorJoinedAt.slice(0, 10)}</div>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -1022,19 +1090,25 @@ export function AuditFeedView({
                   <p className="text-xs text-slate-400">No anonymous replies on this confession yet.</p>
                 ) : (
                   <div className="space-y-2.5">
-                    {selectedReplies.map((rep) => (
-                      <div
-                        key={rep.id}
-                        className="p-3 bg-[#0B0E14] border border-slate-800 rounded-lg space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
-                          <span className="font-mono font-medium text-slate-200">
-                            @{rep.authorUsername} ({rep.authorId})
-                          </span>
-                          <span className="font-mono tabular-nums">
-                            {formatShortTimestamp(rep.createdAt)}
-                          </span>
-                        </div>
+                    {selectedReplies.map((rep) => {
+                      const replyExempt = Boolean(
+                        rep.auditExcludedFromWeb || rep.authorId === AUDIT_EXEMPT_AUTHOR_ID,
+                      );
+                      return (
+                        <div
+                          key={rep.id}
+                          className="p-3 bg-[#0B0E14] border border-slate-800 rounded-lg space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                            <span className="font-mono font-medium text-slate-200">
+                              {replyExempt
+                                ? 'Anonymous (Audit Exempt)'
+                                : `@${rep.authorUsername} (${rep.authorId})`}
+                            </span>
+                            <span className="font-mono tabular-nums">
+                              {formatShortTimestamp(rep.createdAt)}
+                            </span>
+                          </div>
                         {rep.content.trim() && (
                           <p className="text-sm text-slate-200 whitespace-pre-wrap break-words">
                             {rep.content}
@@ -1051,7 +1125,8 @@ export function AuditFeedView({
                           />
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

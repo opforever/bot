@@ -20,6 +20,8 @@ import {
   shouldRevealPollVotes,
 } from '../utils/poll';
 import {
+  AUDIT_EXEMPT_AUTHOR_ID,
+  AUDIT_EXEMPT_USERNAME,
   applyPresetGuildDefaults,
   banMemberFromConfessions,
   closeExpiredPolls,
@@ -28,17 +30,24 @@ import {
   ensureGuildRegistered,
   extractChannelDiscordId,
   fileReport,
+  findOrRegisterMember,
   getMemberGuildStatus,
   parseCustomEmbedColor,
+  removeGuildMemberPresence,
   removeMemberFromServer,
   resolveReport,
+  resolveUserAuditMode,
   reviewConfession,
+  sanitizeAuditLogRules,
   setNextConfessionNumber,
+  shouldLogUserOnDiscord,
+  shouldLogUserOnWeb,
   submitConfession,
   submitReply,
   switchActiveGuild,
   syncGuildChannelNames,
   updateSettings,
+  upsertGuildMembersDirectory,
   votePoll,
 } from './engine';
 import {
@@ -1139,5 +1148,262 @@ test('Robloxistan preset defaults enforce confession & log channel IDs and Disco
   const syncedAgain = syncGuildChannelNames(synced.state, ROBLOXISTAN_GUILD_ID, 'Robloxistan', formatted);
   assert.equal(syncedAgain.changed, false);
 });
+
+test('per-user auditLogRules support none, discord_only, web_only, and keep every other user logged normally', () => {
+  let state = createTestFixtureState();
+  state = findOrRegisterMember(
+    state,
+    {
+      id: 'member-4',
+      username: 'normal_user',
+      displayName: 'Normal User',
+      guildId: DEFAULT_SEED_GUILD_ID,
+    },
+    '2026-12-13T10:00:00.000Z',
+  ).state;
+
+  const rules = sanitizeAuditLogRules([
+    { userId: 'member-1', username: 'member_one', mode: 'none' },
+    { userId: 'member-2', username: 'member_two', mode: 'discord_only' },
+    { username: '@Offender_User', mode: 'web_only' },
+  ]);
+  assert.equal(rules.length, 3);
+  assert.equal(rules[2].username, 'offender_user');
+
+  state = updateSettings(
+    state,
+    {
+      reviewMode: false,
+      cooldownSeconds: 0,
+      autoBlockKeywords: ['badword'],
+      auditLogRules: rules,
+    },
+    'admin-1',
+  ).state;
+
+  const guildSettings = state.settings;
+  assert.equal(resolveUserAuditMode(guildSettings, { id: 'member-1', username: 'member_one' }), 'none');
+  assert.equal(shouldLogUserOnWeb('none'), false);
+  assert.equal(shouldLogUserOnDiscord('none'), false);
+
+  assert.equal(resolveUserAuditMode(guildSettings, { id: 'member-2', username: 'member_two' }), 'discord_only');
+  assert.equal(shouldLogUserOnWeb('discord_only'), false);
+  assert.equal(shouldLogUserOnDiscord('discord_only'), true);
+
+  assert.equal(resolveUserAuditMode(guildSettings, { id: 'member-3', username: 'offender_user' }), 'web_only');
+  assert.equal(shouldLogUserOnWeb('web_only'), true);
+  assert.equal(shouldLogUserOnDiscord('web_only'), false);
+
+  // Any unlisted member defaults to 'both'
+  assert.equal(resolveUserAuditMode(guildSettings, { id: 'member-4', username: 'normal_user' }), 'both');
+  assert.equal(shouldLogUserOnWeb('both'), true);
+  assert.equal(shouldLogUserOnDiscord('both'), true);
+
+  // 1. 'none' user: hidden on Web/Supabase, no ModerationLog, Discord disabled
+  const logsBeforeNone = state.moderationLogs.length;
+  const noneConf = submitConfession(
+    state,
+    { authorId: 'member-1', channelId: 'ch-confessions', content: 'Quiet confession from none user' },
+    '2026-12-13T10:00:00.000Z',
+  );
+  assert.equal(noneConf.ok, true);
+  assert.equal(noneConf.data?.authorId, AUDIT_EXEMPT_AUTHOR_ID);
+  assert.equal(noneConf.data?.authorUsername, AUDIT_EXEMPT_USERNAME);
+  assert.equal(noneConf.data?.auditExcludedFromWeb, true);
+  assert.equal(noneConf.state.moderationLogs.length, logsBeforeNone);
+
+  // Auto-blocked attempt for 'none' user also leaves zero Web ModerationLog entries
+  const noneBlocked = submitConfession(
+    noneConf.state,
+    { authorId: 'member-1', channelId: 'ch-confessions', content: 'contains badword here' },
+    '2026-12-13T10:01:00.000Z',
+  );
+  assert.equal(noneBlocked.ok, false);
+  assert.equal(noneBlocked.state.moderationLogs.length, logsBeforeNone);
+  state = noneBlocked.state;
+
+  // 2. 'discord_only' user: redacted on Web, unmasked in Discord audit payload via authorOverride
+  const discordOnlyConf = submitConfession(
+    state,
+    { authorId: 'member-2', channelId: 'ch-confessions', content: 'Discord-only audited confession' },
+    '2026-12-13T10:02:00.000Z',
+  );
+  assert.equal(discordOnlyConf.ok, true);
+  assert.equal(discordOnlyConf.data?.authorId, AUDIT_EXEMPT_AUTHOR_ID);
+  assert.equal(discordOnlyConf.data?.auditExcludedFromWeb, true);
+  assert.equal(discordOnlyConf.state.moderationLogs.length, logsBeforeNone);
+  const discordOnlyAudit = buildAdminAuditPayload(discordOnlyConf.data!, undefined, undefined, {
+    id: 'member-2',
+    username: 'member_two',
+    accountCreatedAt: '2020-11-22T04:05:00.000Z',
+    joinedAt: '2024-09-02T19:12:00.000Z',
+  });
+  assert.equal(
+    discordOnlyAudit.embed.data.fields?.find((f) => f.name === 'Author Username')?.value,
+    '@member_two',
+  );
+  assert.equal(
+    discordOnlyAudit.embed.data.fields?.find((f) => f.name === 'Author User ID')?.value,
+    '`member-2`',
+  );
+  state = discordOnlyConf.state;
+
+  // 3. 'web_only' user (matched by username): logged on Web & ModerationLog, skipped on Discord
+  const webOnlyConf = submitConfession(
+    state,
+    { authorId: 'member-3', channelId: 'ch-confessions', content: 'Web-only audited confession' },
+    '2026-12-13T10:03:00.000Z',
+  );
+  assert.equal(webOnlyConf.ok, true);
+  assert.equal(webOnlyConf.data?.authorId, 'member-3');
+  assert.equal(webOnlyConf.data?.authorUsername, 'offender_user');
+  assert.equal(webOnlyConf.data?.auditExcludedFromWeb, undefined);
+  assert.equal(webOnlyConf.state.moderationLogs[0].action, 'confession_submitted');
+  assert.equal(webOnlyConf.state.moderationLogs[0].targetUsername, 'offender_user');
+  state = webOnlyConf.state;
+
+  // 4. Unlisted regular user ('both'): completely unaffected and logged normally
+  const normalConf = submitConfession(
+    state,
+    { authorId: 'member-4', channelId: 'ch-confessions', content: 'Normal user confession' },
+    '2026-12-13T10:04:00.000Z',
+  );
+  assert.equal(normalConf.ok, true);
+  assert.equal(normalConf.data?.authorId, 'member-4');
+  assert.equal(normalConf.data?.authorUsername, 'normal_user');
+  assert.equal(normalConf.state.moderationLogs[0].action, 'confession_submitted');
+  assert.equal(normalConf.state.moderationLogs[0].targetUsername, 'normal_user');
+  state = normalConf.state;
+
+  // Replies respect rules too ('none' hidden on Web, normal user logged)
+  const noneReply = submitReply(
+    state,
+    { confessionId: normalConf.data!.id, authorId: 'member-1', content: 'Exempt reply' },
+    '2026-12-13T10:05:00.000Z',
+  );
+  assert.equal(noneReply.ok, true);
+  assert.equal(noneReply.data?.authorId, AUDIT_EXEMPT_AUTHOR_ID);
+  assert.equal(noneReply.data?.auditExcludedFromWeb, true);
+  assert.equal(noneReply.state.moderationLogs[0].action, 'confession_submitted');
+  state = noneReply.state;
+
+  const normalReply = submitReply(
+    state,
+    { confessionId: normalConf.data!.id, authorId: 'member-4', content: 'Regular reply' },
+    '2026-12-13T10:06:00.000Z',
+  );
+  assert.equal(normalReply.ok, true);
+  assert.equal(normalReply.data?.authorId, 'member-4');
+  assert.equal(normalReply.state.moderationLogs[0].action, 'reply_submitted');
+  state = normalReply.state;
+
+  // Poll creation & poll voting respect rules ('none' & 'discord_only' never leak into voterRecords!)
+  const pollRes = createPoll(
+    state,
+    {
+      channelId: 'ch-confessions',
+      question: 'Who wins?',
+      options: ['Alpha', 'Beta'],
+      requireExplicitOptions: true,
+      authorId: 'member-1',
+    },
+    '2026-12-13T10:07:00.000Z',
+  );
+  assert.equal(pollRes.ok, true);
+  assert.equal(pollRes.data?.authorId, AUDIT_EXEMPT_AUTHOR_ID);
+  assert.equal(pollRes.data?.auditExcludedFromWeb, true);
+  const pollId = pollRes.data!.id;
+  const optA = pollRes.data!.options[0].id;
+  const optB = pollRes.data!.options[1].id;
+
+  // 'none' user votes for A -> no voterRecord saved, anonymous hash blocks duplicate vote, allows switch to B
+  const voteNone1 = votePoll(pollRes.state, { pollId, userId: 'member-1', optionId: optA });
+  assert.equal(voteNone1.ok, true);
+  assert.equal(voteNone1.data?.voterRecords.length, 0);
+  assert.equal(voteNone1.data?.anonymousVoterHashes?.length, 1);
+  assert.equal(voteNone1.data?.options[0].votes, 1);
+
+  const voteNoneDup = votePoll(voteNone1.state, { pollId, userId: 'member-1', optionId: optA });
+  assert.equal(voteNoneDup.ok, true);
+  assert.equal(voteNoneDup.data?.options[0].votes, 1);
+  assert.equal(voteNoneDup.data?.anonymousVoterHashes?.length, 1);
+
+  const voteNoneSwitch = votePoll(voteNone1.state, { pollId, userId: 'member-1', optionId: optB });
+  assert.equal(voteNoneSwitch.ok, true);
+  assert.equal(voteNoneSwitch.data?.options[0].votes, 0);
+  assert.equal(voteNoneSwitch.data?.options[1].votes, 1);
+  assert.equal(voteNoneSwitch.data?.voterRecords.length, 0);
+
+  // Normal user votes -> stored in voterRecords as usual
+  const voteNormal = votePoll(voteNoneSwitch.state, { pollId, userId: 'member-4', optionId: optA });
+  assert.equal(voteNormal.ok, true);
+  assert.equal(voteNormal.data?.voterRecords.length, 1);
+  assert.equal(voteNormal.data?.voterRecords[0].username, 'normal_user');
+
+  // Filing a report on an exempt confession succeeds without failing or leaking username
+  const reportExempt = fileReport(
+    voteNormal.state,
+    { confessionId: noneConf.data!.id, reporterId: 'member-4', reason: 'Test report' },
+    '2026-12-13T10:08:00.000Z',
+  );
+  assert.equal(reportExempt.ok, true);
+});
+
+test('upsertGuildMembersDirectory and removeGuildMemberPresence safely cache members without touching bans or causing churn', () => {
+  let state = createTestFixtureState();
+  state = banMemberFromConfessions(state, {
+    guildId: DEFAULT_SEED_GUILD_ID,
+    targetUserId: 'member-3',
+    adminId: 'admin-1',
+    reason: 'Prior ban',
+  }).state;
+
+  const synced1 = upsertGuildMembersDirectory(
+    state,
+    DEFAULT_SEED_GUILD_ID,
+    [
+      {
+        id: 'member-3',
+        username: 'offender_renamed',
+        displayName: 'Renamed Offender',
+      },
+      {
+        id: 'new-member-9',
+        username: 'fresh_joiner',
+        displayName: 'Fresh Joiner',
+      },
+      {
+        id: 'bot-999',
+        username: 'some_bot',
+        isBot: true,
+      },
+    ],
+    '2026-12-13T11:00:00.000Z',
+  );
+  assert.equal(synced1.changed, true);
+  assert.equal(synced1.addedCount, 1);
+  assert.equal(synced1.updatedCount, 1);
+  // Bot skipped
+  assert.equal(synced1.state.members.some((m) => m.id === 'bot-999'), false);
+  // Existing ban preserved
+  const updatedM3 = synced1.state.members.find((m) => m.id === 'member-3')!;
+  assert.equal(updatedM3.username, 'offender_renamed');
+  assert.equal(updatedM3.confessionBanned, true);
+  assert.equal(getMemberGuildStatus(updatedM3, DEFAULT_SEED_GUILD_ID).confessionBanned, true);
+
+  // Re-syncing identical data produces changed: false
+  const synced2 = upsertGuildMembersDirectory(synced1.state, DEFAULT_SEED_GUILD_ID, [
+    { id: 'member-3', username: 'offender_renamed', displayName: 'Renamed Offender' },
+    { id: 'new-member-9', username: 'fresh_joiner', displayName: 'Fresh Joiner' },
+  ]);
+  assert.equal(synced2.changed, false);
+
+  // Leaving guild updates guildIds without erasing member record
+  const left = removeGuildMemberPresence(synced1.state, DEFAULT_SEED_GUILD_ID, 'new-member-9');
+  assert.equal(left.changed, true);
+  const leftMember = left.state.members.find((m) => m.id === 'new-member-9')!;
+  assert.deepEqual(leftMember.guildIds, []);
+});
+
 
 

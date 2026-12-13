@@ -4,6 +4,7 @@ import type {
   BotState,
   DiscordTextChannelInfo,
   GuildConfigEntry,
+  GuildMember,
   PollVoteVisibility,
 } from '../bot/types';
 
@@ -40,6 +41,34 @@ export const botApi = {
       channels: DiscordTextChannelInfo[];
       state?: BotState;
     }>(`/api/guilds/${encodeURIComponent(guildId)}/channels`),
+
+  getGuildMembers: (guildId: string) =>
+    requestJson<{
+      ok: boolean;
+      members: GuildMember[];
+      syncInfo: {
+        lastSyncedAt: string | null;
+        cooldownRemainingSec: number;
+        cachedCount: number;
+      };
+    }>(`/api/guilds/${encodeURIComponent(guildId)}/members`),
+
+  syncGuildMembers: (guildId: string) =>
+    requestJson<{
+      ok: boolean;
+      source: 'discord' | 'cache' | 'cooldown' | 'unavailable';
+      addedCount: number;
+      updatedCount: number;
+      totalMembers: number;
+      cached: boolean;
+      cooldownRemainingSec: number;
+      lastSyncedAt: string | null;
+      notice: string;
+      members: GuildMember[];
+      state: BotState;
+    }>(`/api/guilds/${encodeURIComponent(guildId)}/members/sync`, {
+      method: 'POST',
+    }),
 
   addGuild: (guildName: string, guildId?: string) =>
     requestJson<{ ok: boolean; guild: GuildConfigEntry; state: BotState }>('/api/guilds', {

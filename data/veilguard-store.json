@@ -92,6 +92,40 @@
         "allowPolls": true,
         "maxConfessionLength": 1800
       }
+    },
+    {
+      "guildId": "1394693679096004668",
+      "guildName": "Robloxistan",
+      "nextConfessionNumber": 1,
+      "nextPollNumber": 1,
+      "settings": {
+        "guildId": "1394693679096004668",
+        "guildName": "Robloxistan",
+        "channels": [
+          {
+            "id": "ch-1525708336190853271",
+            "discordChannelId": "1525708336190853271",
+            "name": "#confessions",
+            "topic": "Anonymous community confessions. Moderated 24/7 by server staff.",
+            "allowImages": true,
+            "allowReplies": true
+          }
+        ],
+        "modLogChannelId": "1581029495014424756",
+        "modLogChannelName": "#mod-audit-logs",
+        "reviewMode": false,
+        "autoFlagKeywords": [],
+        "autoBlockKeywords": [],
+        "cooldownSeconds": 0,
+        "embedColor": "#5865F2",
+        "randomEmbedColors": true,
+        "footerText": "",
+        "notifyUsersOfAuditLogs": true,
+        "allowImages": true,
+        "allowReplies": true,
+        "allowPolls": true,
+        "maxConfessionLength": 1800
+      }
     }
   ],
   "members": [

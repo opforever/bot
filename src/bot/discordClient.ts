@@ -47,6 +47,7 @@ import {
 } from '../utils/poll';
 import { classifyMediaKind, inferAttachmentFileName, type MediaKind } from '../utils/media';
 import {
+  AUDIT_EXEMPT_AUTHOR_ID,
   banMemberFromConfessions,
   createPoll,
   ensureGuildRegistered,
@@ -54,16 +55,21 @@ import {
   fileReport,
   findOrRegisterMember,
   parseCustomEmbedColor,
+  removeGuildMemberPresence,
   removeMemberFromServer,
   resolveGuildContext,
+  resolveUserAuditMode,
   reviewConfession,
   setNextConfessionNumber,
+  shouldLogUserOnDiscord,
   submitConfession,
   submitReply,
   syncGuildChannelNames,
   unbanMemberFromConfessions,
   updateSettings,
+  upsertGuildMembersDirectory,
   votePoll,
+  type IncomingGuildMemberSnapshot,
 } from './engine';
 import type {
   BotRuntimeStatus,
@@ -75,6 +81,26 @@ import type {
   Poll,
   PollVoteVisibility,
 } from './types';
+
+export interface AuthorAuditOverride {
+  id: string;
+  username: string;
+  displayName?: string;
+  accountCreatedAt?: string;
+  joinedAt?: string;
+}
+
+export interface GuildMemberSyncResult {
+  ok: boolean;
+  source: 'discord' | 'cache' | 'cooldown' | 'unavailable';
+  addedCount: number;
+  updatedCount: number;
+  totalMembers: number;
+  cached: boolean;
+  cooldownRemainingSec: number;
+  lastSyncedAt: string | null;
+  notice: string;
+}
 
 export interface DiscordBridgeCallbacks {
   getState: () => BotState;
@@ -96,6 +122,27 @@ export interface DiscordBotHandle {
     guildName?: string;
     channels: DiscordTextChannelInfo[];
   }>;
+  syncGuildMembers: (
+    guildId: string,
+    options?: { force?: boolean },
+  ) => Promise<GuildMemberSyncResult>;
+  getMemberSyncInfo: (guildId: string) => {
+    lastSyncedAt: string | null;
+    cooldownRemainingSec: number;
+  };
+  notifySimulatorConfessionAudit: (
+    confession: Confession,
+    author: AuthorAuditOverride,
+  ) => Promise<void>;
+  notifySimulatorReplyAudit: (
+    reply: ConfessionReply,
+    targetConf: Confession,
+    author: AuthorAuditOverride,
+  ) => Promise<void>;
+  notifySimulatorPollAudit: (
+    poll: Poll,
+    author: AuthorAuditOverride,
+  ) => Promise<void>;
   publishConfessionToGuild: (confession: Confession) => Promise<void>;
   markConfessionRemovedInGuild: (confession: Confession) => Promise<void>;
   syncClosedPolls: (closedPolls: Poll[]) => Promise<void>;
@@ -782,6 +829,7 @@ export function buildAdminAuditPayload(
   confession: Confession,
   sizeBytes?: number,
   maxUploadBytes?: number,
+  authorOverride?: AuthorAuditOverride,
 ): {
   embed: EmbedBuilder;
   files: DiscordMediaAttachment[];
@@ -789,6 +837,13 @@ export function buildAdminAuditPayload(
   fileName?: string;
   mediaKind?: MediaKind;
 } {
+  const resolvedUsername = authorOverride?.username || confession.authorUsername;
+  const resolvedAuthorId = authorOverride?.id || confession.authorId;
+  const resolvedCreated = (
+    authorOverride?.accountCreatedAt || confession.authorAccountCreatedAt
+  ).slice(0, 10);
+  const resolvedJoined = (authorOverride?.joinedAt || confession.authorJoinedAt).slice(0, 10);
+
   const flagLine =
     confession.flaggedKeywords.length > 0
       ? `\n\n**Flagged Keywords:** ${confession.flaggedKeywords.join(', ')}`
@@ -801,16 +856,16 @@ export function buildAdminAuditPayload(
     .setTitle(`Admin Audit Log · Confession #${confession.number}`)
     .setDescription(`${bodyDisplay}${flagLine}`)
     .addFields(
-      { name: 'Author Username', value: `@${confession.authorUsername}`, inline: true },
-      { name: 'Author User ID', value: `\`${confession.authorId}\``, inline: true },
+      { name: 'Author Username', value: `@${resolvedUsername}`, inline: true },
+      { name: 'Author User ID', value: `\`${resolvedAuthorId}\``, inline: true },
       { name: 'Target Channel', value: confession.channelName, inline: true },
       { name: 'Status', value: confession.status.toUpperCase(), inline: true },
       {
         name: 'Account Created',
-        value: confession.authorAccountCreatedAt.slice(0, 10),
+        value: resolvedCreated,
         inline: true,
       },
-      { name: 'Server Joined', value: confession.authorJoinedAt.slice(0, 10), inline: true },
+      { name: 'Server Joined', value: resolvedJoined, inline: true },
     )
     .setTimestamp(new Date(confession.createdAt));
 
@@ -835,6 +890,7 @@ export function buildReplyAuditPayload(
   authorMember?: Pick<GuildMember, 'accountCreatedAt' | 'joinedAt'> | null,
   sizeBytes?: number,
   maxUploadBytes?: number,
+  authorOverride?: AuthorAuditOverride,
 ): {
   embed: EmbedBuilder;
   files: DiscordMediaAttachment[];
@@ -842,6 +898,14 @@ export function buildReplyAuditPayload(
   fileName?: string;
   mediaKind?: MediaKind;
 } {
+  const resolvedUsername = authorOverride?.username || reply.authorUsername;
+  const resolvedAuthorId = authorOverride?.id || reply.authorId;
+  const resolvedCreated =
+    (authorOverride?.accountCreatedAt || authorMember?.accountCreatedAt || '').slice(0, 10) ||
+    'Unknown';
+  const resolvedJoined =
+    (authorOverride?.joinedAt || authorMember?.joinedAt || '').slice(0, 10) || 'Unknown';
+
   const flagLine =
     reply.flaggedKeywords.length > 0
       ? `\n\n**Flagged Keywords:** ${reply.flaggedKeywords.join(', ')}`
@@ -854,18 +918,18 @@ export function buildReplyAuditPayload(
     .setTitle(`Admin Audit Log · Reply to Confession #${targetConf.number}`)
     .setDescription(`${bodyDisplay}${flagLine}`)
     .addFields(
-      { name: 'Author Username', value: `@${reply.authorUsername}`, inline: true },
-      { name: 'Author User ID', value: `\`${reply.authorId}\``, inline: true },
+      { name: 'Author Username', value: `@${resolvedUsername}`, inline: true },
+      { name: 'Author User ID', value: `\`${resolvedAuthorId}\``, inline: true },
       { name: 'Target Channel', value: targetConf.channelName, inline: true },
       { name: 'Parent Confession', value: `#${targetConf.number}`, inline: true },
       {
         name: 'Account Created',
-        value: authorMember?.accountCreatedAt?.slice(0, 10) || 'Unknown',
+        value: resolvedCreated,
         inline: true,
       },
       {
         name: 'Server Joined',
-        value: authorMember?.joinedAt?.slice(0, 10) || 'Unknown',
+        value: resolvedJoined,
         inline: true,
       },
     )
@@ -891,6 +955,7 @@ export function buildPollAuditPayload(
   authorMember?: Pick<GuildMember, 'accountCreatedAt' | 'joinedAt'> | null,
   sizeBytes?: number,
   maxUploadBytes?: number,
+  authorOverride?: AuthorAuditOverride,
 ): {
   embed: EmbedBuilder;
   files: DiscordMediaAttachment[];
@@ -898,6 +963,14 @@ export function buildPollAuditPayload(
   fileName?: string;
   mediaKind?: MediaKind;
 } {
+  const resolvedUsername = authorOverride?.username || poll.authorUsername;
+  const resolvedAuthorId = authorOverride?.id || poll.authorId;
+  const resolvedCreated =
+    (authorOverride?.accountCreatedAt || authorMember?.accountCreatedAt || '').slice(0, 10) ||
+    'Unknown';
+  const resolvedJoined =
+    (authorOverride?.joinedAt || authorMember?.joinedAt || '').slice(0, 10) || 'Unknown';
+
   const optionsSummary = poll.options
     .map((o, idx) => `${idx + 1}. ${o.label}`)
     .join('\n')
@@ -907,8 +980,8 @@ export function buildPollAuditPayload(
     .setTitle(`Admin Audit Log · Poll #${poll.number}`)
     .setDescription(`**${poll.question}**\n\n${optionsSummary}`)
     .addFields(
-      { name: 'Author Username', value: `@${poll.authorUsername}`, inline: true },
-      { name: 'Author User ID', value: `\`${poll.authorId}\``, inline: true },
+      { name: 'Author Username', value: `@${resolvedUsername}`, inline: true },
+      { name: 'Author User ID', value: `\`${resolvedAuthorId}\``, inline: true },
       { name: 'Target Channel', value: poll.channelName, inline: true },
       { name: 'Duration', value: poll.durationLabel || '1 day', inline: true },
       {
@@ -918,12 +991,12 @@ export function buildPollAuditPayload(
       },
       {
         name: 'Account Created',
-        value: authorMember?.accountCreatedAt?.slice(0, 10) || 'Unknown',
+        value: resolvedCreated,
         inline: true,
       },
       {
         name: 'Server Joined',
-        value: authorMember?.joinedAt?.slice(0, 10) || 'Unknown',
+        value: resolvedJoined,
         inline: true,
       },
     )
@@ -966,6 +1039,24 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     return {
       getStatus: () => ({ ...status }),
       listGuildTextChannels: async () => ({ source: 'none', channels: [] }),
+      syncGuildMembers: async (guildId: string) => ({
+        ok: true,
+        source: 'unavailable',
+        addedCount: 0,
+        updatedCount: 0,
+        totalMembers: callbacks
+          .getState()
+          .members.filter((m) => !m.guildIds || m.guildIds.length === 0 || m.guildIds.includes(guildId))
+          .length,
+        cached: true,
+        cooldownRemainingSec: 0,
+        lastSyncedAt: null,
+        notice: 'Discord bot token is not set; using locally cached member directory.',
+      }),
+      getMemberSyncInfo: () => ({ lastSyncedAt: null, cooldownRemainingSec: 0 }),
+      notifySimulatorConfessionAudit: async () => undefined,
+      notifySimulatorReplyAudit: async () => undefined,
+      notifySimulatorPollAudit: async () => undefined,
       publishConfessionToGuild: async () => undefined,
       markConfessionRemovedInGuild: async () => undefined,
       syncClosedPolls: async () => undefined,
@@ -1330,16 +1421,46 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
   }
 
+  function buildInteractionAuthorOverride(interaction: {
+    user: { id: string; username: string; displayName?: string; createdAt: Date };
+    member?: unknown;
+  }): AuthorAuditOverride {
+    const rawJoinedAt =
+      interaction.member &&
+      typeof interaction.member === 'object' &&
+      'joinedAt' in interaction.member
+        ? (interaction.member as { joinedAt?: unknown }).joinedAt
+        : null;
+    return {
+      id: interaction.user.id,
+      username: interaction.user.username,
+      displayName: interaction.user.displayName || interaction.user.username,
+      accountCreatedAt: interaction.user.createdAt.toISOString(),
+      joinedAt: rawJoinedAt instanceof Date ? rawJoinedAt.toISOString() : new Date().toISOString(),
+    };
+  }
+
   async function sendAdminAuditLog(
     confession: Confession,
     guildOverride?: Guild | null,
     sizeBytes?: number,
+    authorOverride?: AuthorAuditOverride,
   ) {
     try {
       const state = callbacks.getState();
       const guild = guildOverride || (await resolveDiscordGuild(confession.guildId));
       if (!guild) return;
       const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
+      const effectiveAuthor = authorOverride || {
+        id: confession.authorId,
+        username: confession.authorUsername,
+      };
+      if (
+        effectiveAuthor.id === AUDIT_EXEMPT_AUTHOR_ID ||
+        !shouldLogUserOnDiscord(resolveUserAuditMode(guildSettings, effectiveAuthor))
+      ) {
+        return;
+      }
       const logChannel = await resolveGuildTextChannel(
         guild,
         guildSettings.modLogChannelId,
@@ -1360,14 +1481,24 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             .setStyle(ButtonStyle.Secondary),
         );
       }
+      const removeCustomId =
+        confession.authorId === AUDIT_EXEMPT_AUTHOR_ID &&
+        effectiveAuthor.id !== AUDIT_EXEMPT_AUTHOR_ID
+          ? `remove_author:${confession.id}:${effectiveAuthor.id}`
+          : `remove_author:${confession.id}`;
       row.addComponents(
         new ButtonBuilder()
-          .setCustomId(`remove_author:${confession.id}`)
+          .setCustomId(removeCustomId)
           .setLabel('Remove Member from Server')
           .setStyle(ButtonStyle.Danger),
       );
       const maxUploadBytes = getGuildMaxUploadBytes(guild);
-      const auditPayload = buildAdminAuditPayload(confession, sizeBytes, maxUploadBytes);
+      const auditPayload = buildAdminAuditPayload(
+        confession,
+        sizeBytes,
+        maxUploadBytes,
+        authorOverride,
+      );
       const sentAudit = await sendChannelMessageWithMedia<Message>(
         (msgPayload) => logChannel.send(msgPayload),
         {
@@ -1400,12 +1531,23 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     targetConf: Confession,
     guildOverride?: Guild | null,
     sizeBytes?: number,
+    authorOverride?: AuthorAuditOverride,
   ) {
     try {
       const state = callbacks.getState();
       const guild = guildOverride || (await resolveDiscordGuild(reply.guildId || targetConf.guildId));
       if (!guild) return;
       const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
+      const effectiveAuthor = authorOverride || {
+        id: reply.authorId,
+        username: reply.authorUsername,
+      };
+      if (
+        effectiveAuthor.id === AUDIT_EXEMPT_AUTHOR_ID ||
+        !shouldLogUserOnDiscord(resolveUserAuditMode(guildSettings, effectiveAuthor))
+      ) {
+        return;
+      }
       const logChannel = await resolveGuildTextChannel(
         guild,
         guildSettings.modLogChannelId,
@@ -1413,7 +1555,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       );
       if (!logChannel) return;
 
-      const authorMember = state.members.find((m) => m.id === reply.authorId);
+      const authorMember = state.members.find((m) => m.id === effectiveAuthor.id);
       const maxUploadBytes = getGuildMaxUploadBytes(guild);
       const auditPayload = buildReplyAuditPayload(
         reply,
@@ -1421,10 +1563,15 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         authorMember,
         sizeBytes,
         maxUploadBytes,
+        authorOverride,
       );
+      const removeCustomId =
+        reply.authorId === AUDIT_EXEMPT_AUTHOR_ID && effectiveAuthor.id !== AUDIT_EXEMPT_AUTHOR_ID
+          ? `remove_reply_author:${reply.id}:${effectiveAuthor.id}`
+          : `remove_reply_author:${reply.id}`;
       const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
-          .setCustomId(`remove_reply_author:${reply.id}`)
+          .setCustomId(removeCustomId)
           .setLabel('Remove Member from Server')
           .setStyle(ButtonStyle.Danger),
       );
@@ -1446,12 +1593,23 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     poll: Poll,
     guildOverride?: Guild | null,
     sizeBytes?: number,
+    authorOverride?: AuthorAuditOverride,
   ) {
     try {
       const state = callbacks.getState();
       const guild = guildOverride || (await resolveDiscordGuild(poll.guildId));
       if (!guild) return;
       const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
+      const effectiveAuthor = authorOverride || {
+        id: poll.authorId,
+        username: poll.authorUsername,
+      };
+      if (
+        effectiveAuthor.id === AUDIT_EXEMPT_AUTHOR_ID ||
+        !shouldLogUserOnDiscord(resolveUserAuditMode(guildSettings, effectiveAuthor))
+      ) {
+        return;
+      }
       const logChannel = await resolveGuildTextChannel(
         guild,
         guildSettings.modLogChannelId,
@@ -1459,12 +1617,22 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       );
       if (!logChannel) return;
 
-      const authorMember = state.members.find((m) => m.id === poll.authorId);
+      const authorMember = state.members.find((m) => m.id === effectiveAuthor.id);
       const maxUploadBytes = getGuildMaxUploadBytes(guild);
-      const auditPayload = buildPollAuditPayload(poll, authorMember, sizeBytes, maxUploadBytes);
+      const auditPayload = buildPollAuditPayload(
+        poll,
+        authorMember,
+        sizeBytes,
+        maxUploadBytes,
+        authorOverride,
+      );
+      const removeCustomId =
+        poll.authorId === AUDIT_EXEMPT_AUTHOR_ID && effectiveAuthor.id !== AUDIT_EXEMPT_AUTHOR_ID
+          ? `remove_poll_author:${poll.id}:${effectiveAuthor.id}`
+          : `remove_poll_author:${poll.id}`;
       const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
-          .setCustomId(`remove_poll_author:${poll.id}`)
+          .setCustomId(removeCustomId)
           .setLabel('Remove Member from Server')
           .setStyle(ButtonStyle.Danger),
       );
@@ -1492,6 +1660,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     try {
       const state = callbacks.getState();
       const guildSettings = resolveGuildContext(state, guild.id, guild.name).target.settings;
+      if (!shouldLogUserOnDiscord(resolveUserAuditMode(guildSettings, user))) {
+        return;
+      }
       const logChannel = await resolveGuildTextChannel(
         guild,
         guildSettings.modLogChannelId,
@@ -1949,7 +2120,12 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           fileName: res.data.attachmentName,
           contentType: res.data.attachmentContentType,
         });
-        await sendAdminAuditLog(res.data, interaction.guild, attachment?.size);
+        await sendAdminAuditLog(
+          res.data,
+          interaction.guild,
+          attachment?.size,
+          buildInteractionAuthorOverride(interaction),
+        );
         if (res.data.status === 'published') {
           const explicitChannel =
             channelOpt ||
@@ -2060,7 +2236,13 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           { ...replyMedia, maxUploadBytes },
         );
 
-        await sendReplyAuditLog(res.data, targetConf, interaction.guild, attachment?.size);
+        await sendReplyAuditLog(
+          res.data,
+          targetConf,
+          interaction.guild,
+          attachment?.size,
+          buildInteractionAuthorOverride(interaction),
+        );
 
         await safeRespond(interaction, {
           content: threadResult.ok
@@ -2188,7 +2370,12 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             fileName: res.data.attachmentName,
             contentType: res.data.attachmentContentType,
           });
-          await sendPollAuditLog(res.data, interaction.guild, attachment?.size);
+          await sendPollAuditLog(
+            res.data,
+            interaction.guild,
+            attachment?.size,
+            buildInteractionAuthorOverride(interaction),
+          );
           await postPollToDiscordChannel(
             res.data,
             interaction.guild,
@@ -2234,12 +2421,26 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             guildSettings.modLogChannelName,
           );
           if (logChannel) {
-            const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-              new ButtonBuilder()
-                .setCustomId(`remove_author:${targetConf.id}`)
-                .setLabel('Remove Member from Server')
-                .setStyle(ButtonStyle.Danger),
+            const hideAuthorInDiscord = Boolean(
+              targetConf.auditExcludedFromWeb ||
+                targetConf.authorId === AUDIT_EXEMPT_AUTHOR_ID ||
+                !shouldLogUserOnDiscord(
+                  resolveUserAuditMode(guildSettings, {
+                    id: targetConf.authorId,
+                    username: targetConf.authorUsername,
+                  }),
+                ),
             );
+            const reportComponents = hideAuthorInDiscord
+              ? []
+              : [
+                  new ActionRowBuilder<ButtonBuilder>().addComponents(
+                    new ButtonBuilder()
+                      .setCustomId(`remove_author:${targetConf.id}`)
+                      .setLabel('Remove Member from Server')
+                      .setStyle(ButtonStyle.Danger),
+                  ),
+                ];
             const reportEmbed = new EmbedBuilder()
               .setColor(0xdc2626)
               .setTitle(`Member Report · Confession #${confNum}`)
@@ -2247,8 +2448,18 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
                 `**Reason:** ${reason}\n\n**Confession:** ${targetConf.content ? `"${targetConf.content}"` : '*Media-only confession*'}`,
               )
               .addFields(
-                { name: 'Unmasked Author', value: `@${targetConf.authorUsername}`, inline: true },
-                { name: 'Author ID', value: `\`${targetConf.authorId}\``, inline: true },
+                {
+                  name: 'Unmasked Author',
+                  value: hideAuthorInDiscord
+                    ? 'Hidden (Audit Exempt)'
+                    : `@${targetConf.authorUsername}`,
+                  inline: true,
+                },
+                {
+                  name: 'Author ID',
+                  value: hideAuthorInDiscord ? 'Hidden by server rules' : `\`${targetConf.authorId}\``,
+                  inline: true,
+                },
                 { name: 'Reported By', value: `@${interaction.user.username}`, inline: true },
               )
               .setTimestamp(new Date(nowIso));
@@ -2263,7 +2474,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             );
             await sendChannelMessageWithMedia((msgPayload) => logChannel.send(msgPayload), {
               embeds: [reportEmbed],
-              components: [row],
+              components: reportComponents,
               files: reportMedia.files,
               fallbackUrl: reportMedia.fallbackUrl,
               fileName: reportMedia.fileName,
@@ -2309,6 +2520,26 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           await interaction.reply({ content: `Confession #${confNum} not found in this server.`, ephemeral: true });
           return;
         }
+        const auditGuildSettings = interaction.guildId
+          ? resolveGuildContext(currentState, interaction.guildId, interaction.guild?.name).target.settings
+          : currentState.settings;
+        const hideConfAuthorInDiscord = Boolean(
+          targetConf.auditExcludedFromWeb ||
+            targetConf.authorId === AUDIT_EXEMPT_AUTHOR_ID ||
+            !shouldLogUserOnDiscord(
+              resolveUserAuditMode(auditGuildSettings, {
+                id: targetConf.authorId,
+                username: targetConf.authorUsername,
+              }),
+            ),
+        );
+        if (hideConfAuthorInDiscord) {
+          await interaction.reply({
+            content: `Author audit logging in Discord is disabled for Confession #${confNum} by server audit rules.`,
+            ephemeral: true,
+          });
+          return;
+        }
         const auditPayload = buildAdminAuditPayload(
           targetConf,
           undefined,
@@ -2318,7 +2549,22 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         if (confReplies.length > 0) {
           const replySummary = confReplies
             .slice(0, 6)
-            .map((r) => `• @${r.authorUsername} (\`${r.authorId}\`): ${r.content ? `"${r.content.slice(0, 80)}"` : '[Media]'}`)
+            .map((r) => {
+              const hideReplyAuthor = Boolean(
+                r.auditExcludedFromWeb ||
+                  r.authorId === AUDIT_EXEMPT_AUTHOR_ID ||
+                  !shouldLogUserOnDiscord(
+                    resolveUserAuditMode(auditGuildSettings, {
+                      id: r.authorId,
+                      username: r.authorUsername,
+                    }),
+                  ),
+              );
+              const body = r.content ? `"${r.content.slice(0, 80)}"` : '[Media]';
+              return hideReplyAuthor
+                ? `• Anonymous (Audit Exempt): ${body}`
+                : `• @${r.authorUsername} (\`${r.authorId}\`): ${body}`;
+            })
             .join('\n')
             .slice(0, 1000);
           auditPayload.embed.addFields({
@@ -2397,6 +2643,13 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         if (!targetConf) {
           await safeRespond(interaction, {
             content: `Confession #${confNum} not found in this server.`,
+            ephemeral: true,
+          });
+          return;
+        }
+        if (targetConf.auditExcludedFromWeb || targetConf.authorId === AUDIT_EXEMPT_AUTHOR_ID) {
+          await safeRespond(interaction, {
+            content: `Confession #${confNum} has an audit-exempt author and cannot be traced via /remove_member.`,
             ephemeral: true,
           });
           return;
@@ -2755,7 +3008,12 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             contentType: res.data.attachmentContentType,
           });
           if (interaction.guild) {
-            await sendPollAuditLog(res.data, interaction.guild, draft.attachmentSize);
+            await sendPollAuditLog(
+              res.data,
+              interaction.guild,
+              draft.attachmentSize,
+              buildInteractionAuthorOverride(interaction),
+            );
             await postPollToDiscordChannel(
               res.data,
               interaction.guild,
@@ -2890,11 +3148,20 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
         if (interaction.customId.startsWith('remove_author:')) {
           await interaction.deferReply({ ephemeral: true });
-          const confId = interaction.customId.split(':')[1];
+          const [, confId, overrideAuthorId] = interaction.customId.split(':');
           const currentState = callbacks.getState();
           const targetConf = currentState.confessions.find((c) => c.id === confId);
           if (!targetConf) {
             await safeRespond(interaction, { content: 'Confession record not found.', ephemeral: true });
+            return;
+          }
+          const resolvedAuthorId =
+            targetConf.authorId !== AUDIT_EXEMPT_AUTHOR_ID ? targetConf.authorId : overrideAuthorId;
+          if (!resolvedAuthorId) {
+            await safeRespond(interaction, {
+              content: 'This confession author is audit-exempt and cannot be resolved.',
+              ephemeral: true,
+            });
             return;
           }
           const res = reviewConfession(currentState, {
@@ -2903,18 +3170,31 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             adminId: interaction.user.id,
             note: 'Removed via audit log button',
           });
-          callbacks.setState(res.state);
+          let nextState = res.state;
+          if (targetConf.authorId === AUDIT_EXEMPT_AUTHOR_ID) {
+            nextState = removeMemberFromServer(nextState, {
+              guildId: targetConf.guildId || interaction.guildId || undefined,
+              targetUserId: resolvedAuthorId,
+              adminId: interaction.user.id,
+              reason: 'Removed via audit log button',
+            }).state;
+          }
+          callbacks.setState(nextState);
           const targetGuild = interaction.guild || (await resolveDiscordGuild(targetConf.guildId));
           if (targetGuild) {
             try {
-              const gm = await targetGuild.members.fetch(targetConf.authorId);
+              const gm = await targetGuild.members.fetch(resolvedAuthorId);
               await gm.kick(`Removed over Confession #${targetConf.number}`);
             } catch {
               // ignore if already left
             }
           }
+          const displayHandle =
+            targetConf.authorId !== AUDIT_EXEMPT_AUTHOR_ID
+              ? `@${targetConf.authorUsername} (${resolvedAuthorId})`
+              : `User \`${resolvedAuthorId}\``;
           await safeRespond(interaction, {
-            content: `Removed @${targetConf.authorUsername} (${targetConf.authorId}) from the server.`,
+            content: `Removed ${displayHandle} from the server.`,
             ephemeral: true,
           });
           return;
@@ -2922,17 +3202,26 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
         if (interaction.customId.startsWith('remove_reply_author:')) {
           await interaction.deferReply({ ephemeral: true });
-          const replyId = interaction.customId.split(':')[1];
+          const [, replyId, overrideAuthorId] = interaction.customId.split(':');
           const currentState = callbacks.getState();
           const targetReply = currentState.replies.find((r) => r.id === replyId);
           if (!targetReply) {
             await safeRespond(interaction, { content: 'Reply record not found.', ephemeral: true });
             return;
           }
+          const resolvedAuthorId =
+            targetReply.authorId !== AUDIT_EXEMPT_AUTHOR_ID ? targetReply.authorId : overrideAuthorId;
+          if (!resolvedAuthorId) {
+            await safeRespond(interaction, {
+              content: 'This reply author is audit-exempt and cannot be resolved.',
+              ephemeral: true,
+            });
+            return;
+          }
           const reason = `Removed over Reply on Confession #${targetReply.confessionNumber}`;
           const res = removeMemberFromServer(currentState, {
             guildId: targetReply.guildId || interaction.guildId || undefined,
-            targetUserId: targetReply.authorId,
+            targetUserId: resolvedAuthorId,
             adminId: interaction.user.id,
             reason,
           });
@@ -2940,14 +3229,18 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           const targetGuild = interaction.guild || (await resolveDiscordGuild(targetReply.guildId));
           if (targetGuild) {
             try {
-              const gm = await targetGuild.members.fetch(targetReply.authorId);
+              const gm = await targetGuild.members.fetch(resolvedAuthorId);
               await gm.kick(reason);
             } catch {
               // ignore if already left
             }
           }
+          const displayHandle =
+            targetReply.authorId !== AUDIT_EXEMPT_AUTHOR_ID
+              ? `@${targetReply.authorUsername} (${resolvedAuthorId})`
+              : `User \`${resolvedAuthorId}\``;
           await safeRespond(interaction, {
-            content: `Removed @${targetReply.authorUsername} (${targetReply.authorId}) from the server.`,
+            content: `Removed ${displayHandle} from the server.`,
             ephemeral: true,
           });
           return;
@@ -2955,17 +3248,26 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
         if (interaction.customId.startsWith('remove_poll_author:')) {
           await interaction.deferReply({ ephemeral: true });
-          const pollId = interaction.customId.split(':')[1];
+          const [, pollId, overrideAuthorId] = interaction.customId.split(':');
           const currentState = callbacks.getState();
           const targetPoll = currentState.polls.find((p) => p.id === pollId);
           if (!targetPoll) {
             await safeRespond(interaction, { content: 'Poll record not found.', ephemeral: true });
             return;
           }
+          const resolvedAuthorId =
+            targetPoll.authorId !== AUDIT_EXEMPT_AUTHOR_ID ? targetPoll.authorId : overrideAuthorId;
+          if (!resolvedAuthorId) {
+            await safeRespond(interaction, {
+              content: 'This poll creator is audit-exempt and cannot be resolved.',
+              ephemeral: true,
+            });
+            return;
+          }
           const reason = `Removed over Poll #${targetPoll.number}`;
           const res = removeMemberFromServer(currentState, {
             guildId: targetPoll.guildId || interaction.guildId || undefined,
-            targetUserId: targetPoll.authorId,
+            targetUserId: resolvedAuthorId,
             adminId: interaction.user.id,
             reason,
           });
@@ -2973,14 +3275,18 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           const targetGuild = interaction.guild || (await resolveDiscordGuild(targetPoll.guildId));
           if (targetGuild) {
             try {
-              const gm = await targetGuild.members.fetch(targetPoll.authorId);
+              const gm = await targetGuild.members.fetch(resolvedAuthorId);
               await gm.kick(reason);
             } catch {
               // ignore if already left
             }
           }
+          const displayHandle =
+            targetPoll.authorId !== AUDIT_EXEMPT_AUTHOR_ID
+              ? `@${targetPoll.authorUsername} (${resolvedAuthorId})`
+              : `User \`${resolvedAuthorId}\``;
           await safeRespond(interaction, {
-            content: `Removed @${targetPoll.authorUsername} (${targetPoll.authorId}) from the server.`,
+            content: `Removed ${displayHandle} from the server.`,
             ephemeral: true,
           });
           return;
@@ -3258,7 +3564,12 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
               fileName: res.data.attachmentName,
               contentType: res.data.attachmentContentType,
             });
-            await sendAdminAuditLog(res.data, interaction.guild, uploadedAttachment?.size);
+            await sendAdminAuditLog(
+              res.data,
+              interaction.guild,
+              uploadedAttachment?.size,
+              buildInteractionAuthorOverride(interaction),
+            );
             if (res.data.status === 'published' && interaction.guild) {
               const targetDiscCh = await resolveGuildTextChannel(
                 interaction.guild,
@@ -3407,7 +3718,13 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
                 threadStatusNote = threadRes.error || 'Reply logged, but could not post in Discord thread.';
               }
 
-              await sendReplyAuditLog(res.data, targetConf, interaction.guild, uploadedAttachment?.size);
+              await sendReplyAuditLog(
+                res.data,
+                targetConf,
+                interaction.guild,
+                uploadedAttachment?.size,
+                buildInteractionAuthorOverride(interaction),
+              );
             }
           }
           await safeRespond(interaction, {
@@ -3509,11 +3826,198 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     return nextState;
   }
 
+  const MEMBER_SYNC_COOLDOWN_MS = 60_000;
+  const lastMemberSyncAt = new Map<string, number>();
+  const memberSyncInFlight = new Map<string, Promise<GuildMemberSyncResult>>();
+
+  function toIncomingMemberSnapshots(
+    members: Iterable<import('discord.js').GuildMember>,
+  ): IncomingGuildMemberSnapshot[] {
+    const list: IncomingGuildMemberSnapshot[] = [];
+    for (const gm of members) {
+      if (!gm?.user || gm.user.bot) continue;
+      list.push({
+        id: gm.user.id,
+        username: gm.user.username,
+        displayName: gm.displayName || gm.user.displayName || gm.user.username,
+        avatarUrl: gm.user.displayAvatarURL(),
+        joinedAt: gm.joinedAt ? gm.joinedAt.toISOString() : undefined,
+        accountCreatedAt: gm.user.createdAt ? gm.user.createdAt.toISOString() : undefined,
+        isBot: false,
+      });
+    }
+    return list;
+  }
+
+  function getMemberSyncInfo(guildId: string): {
+    lastSyncedAt: string | null;
+    cooldownRemainingSec: number;
+  } {
+    const prevMs = lastMemberSyncAt.get(guildId) || 0;
+    if (!prevMs) {
+      return { lastSyncedAt: null, cooldownRemainingSec: 0 };
+    }
+    const elapsed = Date.now() - prevMs;
+    const cooldownRemainingSec =
+      elapsed < MEMBER_SYNC_COOLDOWN_MS
+        ? Math.ceil((MEMBER_SYNC_COOLDOWN_MS - elapsed) / 1000)
+        : 0;
+    return {
+      lastSyncedAt: new Date(prevMs).toISOString(),
+      cooldownRemainingSec,
+    };
+  }
+
+  async function syncGuildMembers(
+    guildId: string,
+    _options?: { force?: boolean },
+  ): Promise<GuildMemberSyncResult> {
+    const existingFlight = memberSyncInFlight.get(guildId);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const run = async (): Promise<GuildMemberSyncResult> => {
+      const currentState = callbacks.getState();
+      const cachedTotal = currentState.members.filter(
+        (m) => !m.guildIds || m.guildIds.length === 0 || m.guildIds.includes(guildId),
+      ).length;
+
+      const info = getMemberSyncInfo(guildId);
+      if (info.cooldownRemainingSec > 0) {
+        return {
+          ok: true,
+          source: 'cooldown',
+          addedCount: 0,
+          updatedCount: 0,
+          totalMembers: cachedTotal,
+          cached: true,
+          cooldownRemainingSec: info.cooldownRemainingSec,
+          lastSyncedAt: info.lastSyncedAt,
+          notice: `Using cached member directory (next Discord sync allowed in ${info.cooldownRemainingSec}s to prevent rate limits).`,
+        };
+      }
+
+      if (!client.isReady()) {
+        return {
+          ok: false,
+          source: 'unavailable',
+          addedCount: 0,
+          updatedCount: 0,
+          totalMembers: cachedTotal,
+          cached: true,
+          cooldownRemainingSec: 0,
+          lastSyncedAt: info.lastSyncedAt,
+          notice: 'Discord gateway is still connecting; showing cached member directory.',
+        };
+      }
+
+      const guild = await resolveDiscordGuild(guildId);
+      if (!guild) {
+        return {
+          ok: false,
+          source: 'unavailable',
+          addedCount: 0,
+          updatedCount: 0,
+          totalMembers: cachedTotal,
+          cached: true,
+          cooldownRemainingSec: 0,
+          lastSyncedAt: info.lastSyncedAt,
+          notice: 'Target Discord server is not connected to this bot.',
+        };
+      }
+
+      try {
+        const fetched = await guild.members.fetch({ time: 15_000 });
+        lastMemberSyncAt.set(guildId, Date.now());
+        const snapshots = toIncomingMemberSnapshots(fetched.values());
+        const upserted = upsertGuildMembersDirectory(callbacks.getState(), guildId, snapshots);
+        if (upserted.changed) {
+          callbacks.setState(upserted.state);
+        }
+        const finalCount = upserted.state.members.filter(
+          (m) => !m.guildIds || m.guildIds.length === 0 || m.guildIds.includes(guildId),
+        ).length;
+        return {
+          ok: true,
+          source: 'discord',
+          addedCount: upserted.addedCount,
+          updatedCount: upserted.updatedCount,
+          totalMembers: finalCount,
+          cached: false,
+          cooldownRemainingSec: Math.ceil(MEMBER_SYNC_COOLDOWN_MS / 1000),
+          lastSyncedAt: new Date().toISOString(),
+          notice: `Synced ${snapshots.length} Discord member(s) from ${guild.name} (${upserted.addedCount} new, ${upserted.updatedCount} updated).`,
+        };
+      } catch (err) {
+        const snapshots = toIncomingMemberSnapshots(guild.members.cache.values());
+        const upserted = upsertGuildMembersDirectory(callbacks.getState(), guildId, snapshots);
+        if (upserted.changed) {
+          callbacks.setState(upserted.state);
+        }
+        const finalCount = upserted.state.members.filter(
+          (m) => !m.guildIds || m.guildIds.length === 0 || m.guildIds.includes(guildId),
+        ).length;
+        console.warn('[VeilGuard] Guild member fetch fell back to cache:', err);
+        return {
+          ok: false,
+          source: 'cache',
+          addedCount: upserted.addedCount,
+          updatedCount: upserted.updatedCount,
+          totalMembers: finalCount,
+          cached: true,
+          cooldownRemainingSec: 0,
+          lastSyncedAt: info.lastSyncedAt,
+          notice:
+            'Could not fetch full member list from Discord. Ensure "Server Members Intent" is enabled in Discord Developer Portal -> Bot -> Privileged Gateway Intents.',
+        };
+      }
+    };
+
+    const flightPromise = run().finally(() => {
+      if (memberSyncInFlight.get(guildId) === flightPromise) {
+        memberSyncInFlight.delete(guildId);
+      }
+    });
+    memberSyncInFlight.set(guildId, flightPromise);
+    return flightPromise;
+  }
+
+  client.on('guildMemberAdd', (member) => {
+    if (member.user?.bot) return;
+    const snapshots = toIncomingMemberSnapshots([member]);
+    const res = upsertGuildMembersDirectory(callbacks.getState(), member.guild.id, snapshots);
+    if (res.changed) {
+      callbacks.setState(res.state);
+    }
+  });
+
+  client.on('guildMemberUpdate', (_oldMember, newMember) => {
+    if (newMember.user?.bot) return;
+    const snapshots = toIncomingMemberSnapshots([newMember]);
+    const res = upsertGuildMembersDirectory(callbacks.getState(), newMember.guild.id, snapshots);
+    if (res.changed) {
+      callbacks.setState(res.state);
+    }
+  });
+
+  client.on('guildMemberRemove', (member) => {
+    if (member.user?.bot) return;
+    const res = removeGuildMemberPresence(callbacks.getState(), member.guild.id, member.id);
+    if (res.changed) {
+      callbacks.setState(res.state);
+    }
+  });
+
   client.on('guildCreate', async (guild) => {
     status.guildCount = client.guilds.cache.size;
     status.lastSyncAt = new Date().toISOString();
     const nextState = await syncConnectedGuildChannels(guild, callbacks.getState());
     callbacks.setState(nextState);
+    const cachedForGuild = nextState.members.filter((m) => m.guildIds?.includes(guild.id)).length;
+    if (cachedForGuild < 2) {
+      void syncGuildMembers(guild.id).catch(() => undefined);
+    }
   });
 
   client.on('ready', async () => {
@@ -3532,6 +4036,15 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       nextState = await syncConnectedGuildChannels(connectedGuild, nextState);
     }
     callbacks.setState(nextState);
+
+    for (const connectedGuild of client.guilds.cache.values()) {
+      const cachedForGuild = nextState.members.filter((m) =>
+        m.guildIds?.includes(connectedGuild.id),
+      ).length;
+      if (cachedForGuild < 2) {
+        void syncGuildMembers(connectedGuild.id).catch(() => undefined);
+      }
+    }
 
     const appId = status.clientId;
     if (appId && !commandsSynced) {
@@ -3679,6 +4192,20 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         console.warn('[VeilGuard] Failed fetching Discord channels for guild', guildId, err);
       }
       return { source: 'none', channels: [] };
+    },
+    syncGuildMembers,
+    getMemberSyncInfo,
+    notifySimulatorConfessionAudit: async (confession, author) => {
+      if (!client.isReady()) return;
+      await sendAdminAuditLog(confession, null, undefined, author);
+    },
+    notifySimulatorReplyAudit: async (reply, targetConf, author) => {
+      if (!client.isReady()) return;
+      await sendReplyAuditLog(reply, targetConf, null, undefined, author);
+    },
+    notifySimulatorPollAudit: async (poll, author) => {
+      if (!client.isReady()) return;
+      await sendPollAuditLog(poll, null, undefined, author);
     },
     publishConfessionToGuild: async (confession: Confession) => {
       if (!status.discordConnected) return;

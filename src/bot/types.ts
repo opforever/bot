@@ -59,6 +59,7 @@ export interface Confession {
   discordMessageId?: string;
   discordChannelId?: string;
   discordThreadId?: string;
+  auditExcludedFromWeb?: boolean;
   source: 'discord' | 'simulator';
 }
 
@@ -80,6 +81,7 @@ export interface ConfessionReply {
   status: 'published' | 'rejected' | 'deleted';
   flaggedKeywords: string[];
   createdAt: string;
+  auditExcludedFromWeb?: boolean;
   source: 'discord' | 'simulator';
 }
 
@@ -111,6 +113,7 @@ export interface Poll {
   embedColor?: string;
   options: PollOption[];
   voterRecords: PollVoterRecord[];
+  anonymousVoterHashes?: Array<{ hash: string; optionId: string }>;
   allowMultiple: boolean;
   voteVisibility: PollVoteVisibility;
   durationSeconds?: number;
@@ -122,6 +125,7 @@ export interface Poll {
   status: 'active' | 'closed';
   authorId: string;
   authorUsername: string;
+  auditExcludedFromWeb?: boolean;
   createdAt: string;
   source: 'discord' | 'simulator';
 }
@@ -189,6 +193,18 @@ export interface DiscordTextChannelInfo {
   position: number;
 }
 
+export type UserAuditLogMode = 'both' | 'discord_only' | 'web_only' | 'none';
+
+export interface AuditLogRule {
+  id: string;
+  userId?: string;
+  username: string;
+  displayName?: string;
+  mode: UserAuditLogMode;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface BotSettings {
   guildId: string;
   guildName: string;
@@ -207,6 +223,7 @@ export interface BotSettings {
   allowReplies: boolean;
   allowPolls: boolean;
   maxConfessionLength: number;
+  auditLogRules?: AuditLogRule[];
 }
 
 export interface GuildConfigEntry {

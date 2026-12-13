@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, Check, ShieldBan, UserX, X } from 'lucide-react';
+import { AUDIT_EXEMPT_AUTHOR_ID } from '../bot/engine';
 import type { BotState } from '../bot/types';
 import { formatAccountAgeDays, formatShortTimestamp } from '../utils/formatters';
 import { Avatar } from './Avatar';
@@ -82,7 +83,10 @@ export function ReviewQueueView({
       ) : (
         <div className="space-y-4">
           {pendingConfessions.map((conf) => {
-            const ageDays = formatAccountAgeDays(conf.authorAccountCreatedAt);
+            const isExempt = Boolean(
+              conf.auditExcludedFromWeb || conf.authorId === AUDIT_EXEMPT_AUTHOR_ID,
+            );
+            const ageDays = isExempt ? null : formatAccountAgeDays(conf.authorAccountCreatedAt);
             const isBusy = busyId === conf.id;
             return (
               <div
@@ -91,16 +95,24 @@ export function ReviewQueueView({
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
                   <div className="flex items-center gap-3">
-                    <Avatar src={conf.authorAvatarUrl} name={conf.authorDisplayName} size="md" />
+                    <Avatar
+                      src={isExempt ? '' : conf.authorAvatarUrl}
+                      name={isExempt ? 'Anonymous' : conf.authorDisplayName}
+                      size="md"
+                    />
                     <div>
                       <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                        <span>{conf.authorDisplayName}</span>
-                        <span className="text-xs font-mono font-normal text-slate-400">
-                          @{conf.authorUsername}
-                        </span>
+                        <span>{isExempt ? 'Anonymous (Audit Exempt)' : conf.authorDisplayName}</span>
+                        {!isExempt && (
+                          <span className="text-xs font-mono font-normal text-slate-400">
+                            @{conf.authorUsername}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-400 font-mono tabular-nums">
-                        ID {conf.authorId} · Account {ageDays}d old · {conf.channelName}
+                        {isExempt
+                          ? `Author hidden by server rules · ${conf.channelName}`
+                          : `ID ${conf.authorId} · Account ${ageDays}d old · ${conf.channelName}`}
                       </div>
                     </div>
                   </div>
@@ -181,25 +193,29 @@ export function ReviewQueueView({
                       Reject
                     </button>
 
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleAction(conf.id, 'reject_ban')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-300 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
-                    >
-                      <ShieldBan className="h-3.5 w-3.5" />
-                      Reject & Ban
-                    </button>
+                    {!isExempt && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleAction(conf.id, 'reject_ban')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-300 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                        >
+                          <ShieldBan className="h-3.5 w-3.5" />
+                          Reject & Ban
+                        </button>
 
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleAction(conf.id, 'reject_remove')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-rose-300 bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
-                    >
-                      <UserX className="h-3.5 w-3.5" />
-                      Reject & Remove Member
-                    </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleAction(conf.id, 'reject_remove')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-rose-300 bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                        >
+                          <UserX className="h-3.5 w-3.5" />
+                          Reject & Remove Member
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>

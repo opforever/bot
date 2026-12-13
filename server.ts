@@ -19,6 +19,7 @@ import {
   resolveReport,
   restoreMemberToServer,
   reviewConfession,
+  sanitizeAuditLogRules,
   setNextConfessionNumber,
   submitConfession,
   submitReply,
@@ -245,6 +246,43 @@ async function bootstrap() {
     });
   });
 
+  app.get('/api/guilds/:guildId/members', (req, res) => {
+    const guildId = req.params.guildId?.trim();
+    if (!guildId || guildId.length > 64) {
+      res.status(400).json({ ok: false, error: 'Valid guildId is required.' });
+      return;
+    }
+    const members = state.members.filter(
+      (m) => !m.guildIds || m.guildIds.length === 0 || m.guildIds.includes(guildId),
+    );
+    const syncInfo = discordBot.getMemberSyncInfo(guildId);
+    res.json({
+      ok: true,
+      members,
+      syncInfo: {
+        ...syncInfo,
+        cachedCount: members.length,
+      },
+    });
+  });
+
+  app.post('/api/guilds/:guildId/members/sync', async (req, res) => {
+    const guildId = req.params.guildId?.trim();
+    if (!guildId || guildId.length > 64) {
+      res.status(400).json({ ok: false, error: 'Valid guildId is required.' });
+      return;
+    }
+    const syncRes = await discordBot.syncGuildMembers(guildId, { force: true });
+    const members = state.members.filter(
+      (m) => !m.guildIds || m.guildIds.length === 0 || m.guildIds.includes(guildId),
+    );
+    res.json({
+      ...syncRes,
+      members,
+      state,
+    });
+  });
+
   app.post('/api/guilds', (req, res) => {
     const { guildName, guildId } = req.body || {};
     if (typeof guildName !== 'string' || !guildName.trim()) {
@@ -295,6 +333,18 @@ async function bootstrap() {
     if (!result.ok) {
       res.status(400).json({ ok: false, error: result.error, code: result.code, state: result.state });
       return;
+    }
+    if (result.data?.auditExcludedFromWeb) {
+      const simMember = result.state.members.find((m) => m.id === authorId);
+      if (simMember) {
+        void discordBot.notifySimulatorConfessionAudit(result.data, {
+          id: simMember.id,
+          username: simMember.username,
+          displayName: simMember.displayName,
+          accountCreatedAt: simMember.accountCreatedAt,
+          joinedAt: simMember.joinedAt,
+        });
+      }
     }
     res.json({ ok: true, confession: result.data, state: result.state });
   });
@@ -372,6 +422,19 @@ async function bootstrap() {
       res.status(400).json({ ok: false, error: result.error, code: result.code, state: result.state });
       return;
     }
+    if (result.data?.auditExcludedFromWeb) {
+      const simMember = result.state.members.find((m) => m.id === authorId);
+      const targetConf = result.state.confessions.find((c) => c.id === req.params.id);
+      if (simMember && targetConf) {
+        void discordBot.notifySimulatorReplyAudit(result.data, targetConf, {
+          id: simMember.id,
+          username: simMember.username,
+          displayName: simMember.displayName,
+          accountCreatedAt: simMember.accountCreatedAt,
+          joinedAt: simMember.joinedAt,
+        });
+      }
+    }
     res.json({ ok: true, reply: result.data, state: result.state });
   });
 
@@ -422,6 +485,18 @@ async function bootstrap() {
     if (!result.ok) {
       res.status(400).json({ ok: false, error: result.error, state: result.state });
       return;
+    }
+    if (result.data?.auditExcludedFromWeb) {
+      const simMember = result.state.members.find((m) => m.id === authorId);
+      if (simMember) {
+        void discordBot.notifySimulatorPollAudit(result.data, {
+          id: simMember.id,
+          username: simMember.username,
+          displayName: simMember.displayName,
+          accountCreatedAt: simMember.accountCreatedAt,
+          joinedAt: simMember.joinedAt,
+        });
+      }
     }
     res.json({ ok: true, poll: result.data, state: result.state });
   });
@@ -586,7 +661,11 @@ async function bootstrap() {
     }
     const actorId = typeof adminId === 'string' ? adminId : '104829103847120896';
     const targetGuildId = typeof guildId === 'string' ? guildId : undefined;
-    const result = updateSettings(state, settings, actorId, undefined, targetGuildId);
+    const sanitizedSettings =
+      'auditLogRules' in settings && settings.auditLogRules !== undefined
+        ? { ...settings, auditLogRules: sanitizeAuditLogRules(settings.auditLogRules) }
+        : settings;
+    const result = updateSettings(state, sanitizedSettings, actorId, undefined, targetGuildId);
     let updatedState = result.state;
     if (typeof nextConfessionNumber === 'number' && Number.isFinite(nextConfessionNumber)) {
       const numResult = setNextConfessionNumber(updatedState, nextConfessionNumber, actorId, undefined, targetGuildId);

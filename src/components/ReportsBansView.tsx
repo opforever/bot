@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { CheckCircle2, RotateCcw, ShieldBan, Trash2, UserX } from 'lucide-react';
-import { getMemberGuildStatus } from '../bot/engine';
+import { useMemo, useState } from 'react';
+import { CheckCircle2, RotateCcw, Search, ShieldBan, Trash2, UserX } from 'lucide-react';
+import { AUDIT_EXEMPT_AUTHOR_ID, getMemberGuildStatus } from '../bot/engine';
 import type { BotState } from '../bot/types';
 import { formatAccountAgeDays, formatShortTimestamp } from '../utils/formatters';
 import { Avatar } from './Avatar';
@@ -26,11 +26,27 @@ export function ReportsBansView({
   onRestoreMember,
 }: ReportsBansViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [memberSearch, setMemberSearch] = useState('');
 
   const activeGuildId = state.activeGuildId || state.settings.guildId;
   const guildReports = state.reports.filter((r) => (r.guildId || activeGuildId) === activeGuildId);
   const openReports = guildReports.filter((r) => r.status === 'open');
   const closedReports = guildReports.filter((r) => r.status !== 'open');
+
+  const guildMembers = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    return state.members.filter((m) => {
+      if (m.guildIds && m.guildIds.length > 0 && !m.guildIds.includes(activeGuildId)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        m.username.toLowerCase().includes(q) ||
+        m.displayName.toLowerCase().includes(q) ||
+        m.id.toLowerCase().includes(q)
+      );
+    });
+  }, [state.members, activeGuildId, memberSearch]);
 
   return (
     <div className="space-y-8">
@@ -56,6 +72,10 @@ export function ReportsBansView({
           <div className="divide-y divide-slate-800">
             {[...openReports, ...closedReports].map((rep) => {
               const targetConf = state.confessions.find((c) => c.id === rep.confessionId);
+              const isExempt = Boolean(
+                targetConf &&
+                  (targetConf.auditExcludedFromWeb || targetConf.authorId === AUDIT_EXEMPT_AUTHOR_ID),
+              );
               const isBusy = busyId === rep.id;
               return (
                 <div key={rep.id} className="p-5 space-y-3">
@@ -93,8 +113,9 @@ export function ReportsBansView({
                   {targetConf && (
                     <div className="bg-[#0B0E14] border border-slate-800 rounded-lg p-3 space-y-1">
                       <div className="text-xs text-slate-400 font-mono">
-                        Unmasked Author: @{targetConf.authorUsername} ({targetConf.authorId}) · Status:{' '}
-                        {targetConf.status}
+                        {isExempt
+                          ? `Author: Anonymous (Audit Exempt) · Status: ${targetConf.status}`
+                          : `Unmasked Author: @${targetConf.authorUsername} (${targetConf.authorId}) · Status: ${targetConf.status}`}
                       </div>
                       <p className="text-xs text-slate-200">{targetConf.content}</p>
                     </div>
@@ -133,38 +154,42 @@ export function ReportsBansView({
                         <Trash2 className="h-3.5 w-3.5" />
                         Delete Confession
                       </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={async () => {
-                          setBusyId(rep.id);
-                          try {
-                            await onResolveReport(rep.id, 'ban_author');
-                          } finally {
-                            setBusyId(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-amber-300 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 rounded-lg"
-                      >
-                        <ShieldBan className="h-3.5 w-3.5" />
-                        Ban Author from Confessions
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={async () => {
-                          setBusyId(rep.id);
-                          try {
-                            await onResolveReport(rep.id, 'remove_member');
-                          } finally {
-                            setBusyId(null);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-rose-300 bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 rounded-lg"
-                      >
-                        <UserX className="h-3.5 w-3.5" />
-                        Delete & Remove Member
-                      </button>
+                      {!isExempt && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setBusyId(rep.id);
+                              try {
+                                await onResolveReport(rep.id, 'ban_author');
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-amber-300 bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 rounded-lg"
+                          >
+                            <ShieldBan className="h-3.5 w-3.5" />
+                            Ban Author from Confessions
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setBusyId(rep.id);
+                              try {
+                                await onResolveReport(rep.id, 'remove_member');
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-rose-300 bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 rounded-lg"
+                          >
+                            <UserX className="h-3.5 w-3.5" />
+                            Delete & Remove Member
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -176,11 +201,24 @@ export function ReportsBansView({
 
       {/* Member Directory & Bans */}
       <section className="bg-[#131722] border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-800">
-          <h2 className="text-base font-bold text-white">Server Member Directory & Restrictions</h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Track confession counts, warning strikes, confession bans, and server removals.
-          </p>
+        <div className="px-5 py-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-white">Server Member Directory & Restrictions</h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Track confession counts, warning strikes, confession bans, and server removals ({guildMembers.length} shown).
+            </p>
+          </div>
+          <div className="relative sm:w-64">
+            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={memberSearch}
+              onChange={(e) => setMemberSearch(e.target.value)}
+              placeholder="Search @username or ID..."
+              aria-label="Search member directory"
+              className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#0B0E14] border border-slate-700 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
+            />
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -197,7 +235,7 @@ export function ReportsBansView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800 text-sm">
-              {state.members.map((member) => {
+              {guildMembers.map((member) => {
                 const postCount = state.confessions.filter(
                   (c) => (c.guildId || activeGuildId) === activeGuildId && c.authorId === member.id,
                 ).length;

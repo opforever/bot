@@ -4,11 +4,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import {
+  AUDIT_EXEMPT_AUTHOR_ID,
   banMemberFromConfessions,
   createPoll,
   fileReport,
   submitConfession,
   submitReply,
+  updateSettings,
+  upsertGuildMembersDirectory,
   votePoll,
 } from './engine';
 import {
@@ -868,3 +871,90 @@ test('SupabaseStore auto-provisions private media bucket, mirrors image/video/au
     await srv.close();
   }
 });
+
+test('SupabaseStore persists auditLogRules, cached guild members, and exempt confessions without exposing author identity', async () => {
+  const srv = await startMockSupabaseServer('rules-key');
+  try {
+    const store = new SupabaseStore({
+      url: srv.baseUrl,
+      serviceRoleKey: 'rules-key',
+      stateId: 'default',
+    });
+
+    let state = createInitialSeedState();
+    state = upsertGuildMembersDirectory(state, ROBLOXISTAN_GUILD_ID, [
+      { id: '777000111222333444', username: 'secret_vip', displayName: 'Secret VIP' },
+      { id: '777000111222333555', username: 'regular_member', displayName: 'Regular Member' },
+    ]).state;
+    state = updateSettings(
+      state,
+      {
+        auditLogRules: [
+          {
+            id: 'rule-777000111222333444',
+            userId: '777000111222333444',
+            username: 'secret_vip',
+            displayName: 'Secret VIP',
+            mode: 'none',
+            createdAt: '2026-12-13T10:00:00.000Z',
+            updatedAt: '2026-12-13T10:00:00.000Z',
+          },
+        ],
+      },
+      '104829103847120896',
+      '2026-12-13T10:00:00.000Z',
+      ROBLOXISTAN_GUILD_ID,
+    ).state;
+
+    const confChannelId = state.guildConfigs!.find((g) => g.guildId === ROBLOXISTAN_GUILD_ID)!.settings.channels[0].id;
+    const vipConf = submitConfession(state, {
+      guildId: ROBLOXISTAN_GUILD_ID,
+      authorId: '777000111222333444',
+      channelId: confChannelId,
+      content: 'Unlogged VIP confession',
+    });
+    assert.equal(vipConf.ok, true);
+    state = vipConf.state;
+
+    const regConf = submitConfession(state, {
+      guildId: ROBLOXISTAN_GUILD_ID,
+      authorId: '777000111222333555',
+      channelId: confChannelId,
+      content: 'Normal logged confession',
+    });
+    assert.equal(regConf.ok, true);
+    state = regConf.state;
+
+    await store.enqueueSync(state, { forceFull: true });
+    await store.flush();
+
+    // Ensure no Supabase confession row contains the exempt user's ID
+    const confTable = srv.tables.get('veilguard_confessions')!;
+    const storedVipRow = confTable.get(vipConf.data!.id);
+    assert.ok(storedVipRow);
+    assert.equal(storedVipRow.author_id, AUDIT_EXEMPT_AUTHOR_ID);
+    assert.equal(storedVipRow.author_username, 'hidden');
+
+    // Load back into fresh runtime and verify rules, members, and confessions remain intact
+    const reloaded = await store.loadSnapshot();
+    assert.ok(reloaded);
+    const migrated = migratePersistedState(reloaded).state;
+    const robloxCfg = migrated.guildConfigs?.find((g) => g.guildId === ROBLOXISTAN_GUILD_ID);
+    assert.ok(robloxCfg);
+    assert.equal(robloxCfg.settings.auditLogRules?.length, 1);
+    assert.equal(robloxCfg.settings.auditLogRules?.[0].mode, 'none');
+    assert.equal(robloxCfg.settings.auditLogRules?.[0].username, 'secret_vip');
+    assert.equal(
+      migrated.members.some((m) => m.id === '777000111222333444' && m.guildIds?.includes(ROBLOXISTAN_GUILD_ID)),
+      true,
+    );
+    const reloadedVipConf = migrated.confessions.find((c) => c.id === vipConf.data!.id)!;
+    assert.equal(reloadedVipConf.auditExcludedFromWeb, true);
+    assert.equal(reloadedVipConf.authorId, AUDIT_EXEMPT_AUTHOR_ID);
+    const reloadedRegConf = migrated.confessions.find((c) => c.id === regConf.data!.id)!;
+    assert.equal(reloadedRegConf.authorId, '777000111222333555');
+  } finally {
+    await srv.close();
+  }
+});
+

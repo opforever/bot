@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, Users } from 'lucide-react';
 import { botApi } from '../api/client';
-import type { BotSettings, BotState, ConfessionChannel, DiscordTextChannelInfo } from '../bot/types';
+import type {
+  AuditLogRule,
+  BotSettings,
+  BotState,
+  ConfessionChannel,
+  DiscordTextChannelInfo,
+  UserAuditLogMode,
+} from '../bot/types';
 
 interface SettingsViewProps {
   state: BotState;
@@ -9,6 +16,29 @@ interface SettingsViewProps {
   onResetDemo: () => Promise<void>;
   onStateSync?: (nextState: BotState) => void;
 }
+
+const AUDIT_MODE_OPTIONS: Array<{ value: UserAuditLogMode; label: string; badge: string }> = [
+  {
+    value: 'none',
+    label: 'Never log anywhere (Neither Discord nor Web)',
+    badge: 'Never Logged',
+  },
+  {
+    value: 'discord_only',
+    label: 'Discord #mod-audit-logs only (Hidden on Web)',
+    badge: 'Discord Only',
+  },
+  {
+    value: 'web_only',
+    label: 'Web Audit Console only (Hidden in Discord)',
+    badge: 'Web Only',
+  },
+  {
+    value: 'both',
+    label: 'Both Discord & Web (Normal logging)',
+    badge: 'Discord + Web',
+  },
+];
 
 const PRESET_COLORS = ['#5865F2', '#0F172A', '#059669', '#D97706', '#E11D48', '#0284C7'];
 
@@ -44,6 +74,16 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
   const [autoFlagText, setAutoFlagText] = useState(state.settings.autoFlagKeywords.join(', '));
   const [autoBlockText, setAutoBlockText] = useState(state.settings.autoBlockKeywords.join(', '));
   const [channels, setChannels] = useState(state.settings.channels);
+  const [auditLogRules, setAuditLogRules] = useState<AuditLogRule[]>(
+    state.settings.auditLogRules || [],
+  );
+  const [selectedRuleMemberId, setSelectedRuleMemberId] = useState('');
+  const [customRuleTarget, setCustomRuleTarget] = useState('');
+  const [newRuleMode, setNewRuleMode] = useState<UserAuditLogMode>('none');
+  const [ruleBusy, setRuleBusy] = useState(false);
+  const [ruleNotice, setRuleNotice] = useState<string | null>(null);
+  const [syncingMembers, setSyncingMembers] = useState(false);
+  const [memberSyncNotice, setMemberSyncNotice] = useState<string | null>(null);
   const [newChannelName, setNewChannelName] = useState('');
   const [newChannelTopic, setNewChannelTopic] = useState('');
   const [selectedDiscordAddId, setSelectedDiscordAddId] = useState('');
@@ -100,6 +140,8 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
     setAutoFlagText(state.settings.autoFlagKeywords.join(', '));
     setAutoBlockText(state.settings.autoBlockKeywords.join(', '));
     setChannels(state.settings.channels);
+    setAuditLogRules(state.settings.auditLogRules || []);
+    setMemberSyncNotice(null);
   }, [state.settings]);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -133,6 +175,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
             .map((s) => s.trim())
             .filter(Boolean),
           channels,
+          auditLogRules,
         },
         cleanStartNum !== state.nextConfessionNumber ? cleanStartNum : undefined,
       );
@@ -288,6 +331,146 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
     ]);
     setNewChannelName('');
     setNewChannelTopic('');
+  };
+
+  const activeGuildId = state.activeGuildId || state.settings.guildId;
+
+  const cachedGuildMembers = useMemo(
+    () =>
+      state.members
+        .filter((m) => !m.guildIds || m.guildIds.length === 0 || m.guildIds.includes(activeGuildId))
+        .slice()
+        .sort((a, b) => a.username.localeCompare(b.username)),
+    [state.members, activeGuildId],
+  );
+
+  const handleSyncMembers = async () => {
+    setSyncingMembers(true);
+    setMemberSyncNotice(null);
+    try {
+      const res = await botApi.syncGuildMembers(activeGuildId);
+      setMemberSyncNotice(res.notice);
+      if (res.state && onStateSync) {
+        onStateSync(res.state);
+      }
+    } catch (err) {
+      setMemberSyncNotice(err instanceof Error ? err.message : 'Member sync failed.');
+    } finally {
+      setSyncingMembers(false);
+    }
+  };
+
+  const persistAuditRules = async (nextRules: AuditLogRule[], message: string) => {
+    setAuditLogRules(nextRules);
+    setRuleBusy(true);
+    setRuleNotice(null);
+    try {
+      await onSaveSettings({ auditLogRules: nextRules });
+      setRuleNotice(message);
+    } catch (err) {
+      setRuleNotice(err instanceof Error ? err.message : 'Could not save audit log rule.');
+    } finally {
+      setRuleBusy(false);
+    }
+  };
+
+  const handleAddAuditRule = async () => {
+    const nowIso = new Date().toISOString();
+    let newRule: AuditLogRule | null = null;
+
+    const customTrimmed = customRuleTarget.trim();
+    if (customTrimmed) {
+      const isSnowflake = /^\d{15,22}$/.test(customTrimmed);
+      const matchedMember = isSnowflake
+        ? cachedGuildMembers.find((m) => m.id === customTrimmed)
+        : cachedGuildMembers.find(
+            (m) => m.username.toLowerCase() === customTrimmed.replace(/^@+/, '').toLowerCase(),
+          );
+      if (matchedMember) {
+        newRule = {
+          id: `rule-${matchedMember.id}`,
+          userId: matchedMember.id,
+          username: matchedMember.username.toLowerCase(),
+          displayName: matchedMember.displayName,
+          mode: newRuleMode,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      } else if (isSnowflake) {
+        newRule = {
+          id: `rule-${customTrimmed}`,
+          userId: customTrimmed,
+          username: customTrimmed,
+          mode: newRuleMode,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      } else {
+        const cleanName = customTrimmed.replace(/^@+/, '').toLowerCase();
+        if (!cleanName) return;
+        newRule = {
+          id: `rule-${cleanName}`,
+          username: cleanName,
+          mode: newRuleMode,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      }
+    } else if (selectedRuleMemberId) {
+      const picked = cachedGuildMembers.find((m) => m.id === selectedRuleMemberId);
+      if (!picked) return;
+      newRule = {
+        id: `rule-${picked.id}`,
+        userId: picked.id,
+        username: picked.username.toLowerCase(),
+        displayName: picked.displayName,
+        mode: newRuleMode,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+    }
+
+    if (!newRule) return;
+
+    const filtered = auditLogRules.filter((r) => {
+      if (newRule!.userId && r.userId && r.userId === newRule!.userId) return false;
+      if (
+        !newRule!.userId &&
+        !r.userId &&
+        r.username.replace(/^@+/, '').toLowerCase() === newRule!.username
+      ) {
+        return false;
+      }
+      if (
+        newRule!.userId &&
+        !r.userId &&
+        r.username.replace(/^@+/, '').toLowerCase() === newRule!.username
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const nextRules = [newRule, ...filtered];
+    setSelectedRuleMemberId('');
+    setCustomRuleTarget('');
+    await persistAuditRules(
+      nextRules,
+      `Saved audit rule for @${newRule.username} (${AUDIT_MODE_OPTIONS.find((m) => m.value === newRule!.mode)?.badge || newRule.mode}).`,
+    );
+  };
+
+  const handleChangeRuleMode = async (ruleId: string, mode: UserAuditLogMode) => {
+    const nowIso = new Date().toISOString();
+    const nextRules = auditLogRules.map((r) =>
+      r.id === ruleId ? { ...r, mode, updatedAt: nowIso } : r,
+    );
+    await persistAuditRules(nextRules, 'Updated per-user audit logging rule.');
+  };
+
+  const handleRemoveAuditRule = async (ruleId: string) => {
+    const nextRules = auditLogRules.filter((r) => r.id !== ruleId);
+    await persistAuditRules(nextRules, 'Removed rule — user returned to normal logging (Discord + Web).');
   };
 
   return (
@@ -800,6 +983,179 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
             <Plus className="h-3.5 w-3.5" />
             Add Channel
           </button>
+        </div>
+      </div>
+
+      {/* Per-User Audit Logging Rules & Member Sync */}
+      <div className="bg-[#131722] border border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div>
+            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-indigo-400" />
+              Per-User Audit Logging Exceptions & Member Directory Sync
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Every server member is logged in both Discord and Web by default. Add specific users below to hide them from Discord logs, Web logs, or both.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={syncingMembers}
+            onClick={() => void handleSyncMembers()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-indigo-200 bg-indigo-500/15 border border-indigo-500/30 hover:bg-indigo-500/25 rounded-lg whitespace-nowrap disabled:opacity-50"
+          >
+            <Users className={`h-3.5 w-3.5 ${syncingMembers ? 'animate-pulse' : ''}`} />
+            {syncingMembers
+              ? 'Syncing Members...'
+              : `Sync Discord Members (${cachedGuildMembers.length} cached)`}
+          </button>
+        </div>
+
+        {memberSyncNotice && (
+          <div
+            role="status"
+            className="text-xs text-slate-200 bg-[#0B0E14] border border-slate-700 rounded-lg px-3.5 py-2.5"
+          >
+            {memberSyncNotice}
+          </div>
+        )}
+
+        {ruleNotice && (
+          <div
+            role="status"
+            className="text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3.5 py-2.5"
+          >
+            {ruleNotice}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-[#0B0E14] border border-slate-800 rounded-lg p-4">
+          <div className="md:col-span-4 space-y-1.5">
+            <label htmlFor="audit-rule-member-select" className="text-xs font-semibold text-slate-300">
+              Pick Cached Discord Member
+            </label>
+            <select
+              id="audit-rule-member-select"
+              value={selectedRuleMemberId}
+              onChange={(e) => {
+                setSelectedRuleMemberId(e.target.value);
+                if (e.target.value) setCustomRuleTarget('');
+              }}
+              className="w-full px-3 py-2 text-xs font-mono bg-[#131722] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
+            >
+              <option value="">Select synced member...</option>
+              {cachedGuildMembers.map((m) => (
+                <option key={m.id} value={m.id}>
+                  @{m.username} — {m.displayName} ({m.id})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-3 space-y-1.5">
+            <label htmlFor="audit-rule-custom-input" className="text-xs font-semibold text-slate-300">
+              Or Type @username / User ID
+            </label>
+            <input
+              id="audit-rule-custom-input"
+              type="text"
+              value={customRuleTarget}
+              onChange={(e) => {
+                setCustomRuleTarget(e.target.value);
+                if (e.target.value.trim()) setSelectedRuleMemberId('');
+              }}
+              placeholder="@username or 1234567890..."
+              className="w-full px-3 py-2 text-xs font-mono bg-[#131722] text-slate-100 border border-slate-700 rounded-lg placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
+            />
+          </div>
+
+          <div className="md:col-span-3 space-y-1.5">
+            <label htmlFor="audit-rule-mode-select" className="text-xs font-semibold text-slate-300">
+              Logging Behavior
+            </label>
+            <select
+              id="audit-rule-mode-select"
+              value={newRuleMode}
+              onChange={(e) => setNewRuleMode(e.target.value as UserAuditLogMode)}
+              className="w-full px-3 py-2 text-xs bg-[#131722] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
+            >
+              {AUDIT_MODE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-2">
+            <button
+              type="button"
+              disabled={ruleBusy || (!selectedRuleMemberId && !customRuleTarget.trim())}
+              onClick={() => void handleAddAuditRule()}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-[#5865F2] hover:bg-[#4752C4] rounded-lg whitespace-nowrap disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Rule
+            </button>
+          </div>
+        </div>
+
+        <div className="divide-y divide-slate-800 border border-slate-800 bg-[#0B0E14] rounded-lg">
+          {auditLogRules.length === 0 ? (
+            <div className="px-4 py-5 text-xs text-slate-400 text-center">
+              No per-user exceptions configured. All members are logged normally in both Discord #mod-audit-logs and the Web Audit Console.
+            </div>
+          ) : (
+            auditLogRules.map((rule) => (
+              <div
+                key={rule.id}
+                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-mono font-semibold text-slate-100">
+                      @{rule.username}
+                    </span>
+                    {rule.displayName && (
+                      <span className="text-xs text-slate-400">({rule.displayName})</span>
+                    )}
+                    {rule.userId && (
+                      <span className="text-[11px] font-mono text-slate-400">
+                        ID: {rule.userId}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <select
+                    aria-label={`Logging mode for @${rule.username}`}
+                    disabled={ruleBusy}
+                    value={rule.mode}
+                    onChange={(e) =>
+                      void handleChangeRuleMode(rule.id, e.target.value as UserAuditLogMode)
+                    }
+                    className="px-2.5 py-1.5 text-xs bg-[#131722] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
+                  >
+                    {AUDIT_MODE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={ruleBusy}
+                    onClick={() => void handleRemoveAuditRule(rule.id)}
+                    aria-label={`Remove logging rule for @${rule.username}`}
+                    className="p-1.5 text-slate-400 hover:text-rose-400 rounded"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
     </form>
