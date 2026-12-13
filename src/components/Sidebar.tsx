@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   CheckSquare,
   FileText,
+  Lock,
   MessageSquareCode,
   Plus,
   Server,
@@ -31,6 +32,7 @@ interface SidebarProps {
   runtime: BotRuntimeStatus;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  onLockConsole?: () => void;
 }
 
 export function Sidebar({
@@ -47,6 +49,7 @@ export function Sidebar({
   runtime,
   mobileOpen,
   onCloseMobile,
+  onLockConsole,
 }: SidebarProps) {
   const [addingGuild, setAddingGuild] = useState(false);
   const [newGuildName, setNewGuildName] = useState('');
@@ -239,7 +242,7 @@ export function Sidebar({
           );
         })}
 
-        <div className="pt-3 mt-3 border-t border-slate-800">
+        <div className="pt-3 mt-3 border-t border-slate-800 space-y-1">
           <button
             type="button"
             onClick={() => {
@@ -251,6 +254,19 @@ export function Sidebar({
             <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
             <span>Back to Bot Homepage</span>
           </button>
+          {onLockConsole && (
+            <button
+              type="button"
+              onClick={() => {
+                onCloseMobile();
+                onLockConsole();
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors whitespace-nowrap"
+            >
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>Lock Console</span>
+            </button>
+          )}
         </div>
       </nav>
 

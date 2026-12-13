@@ -279,6 +279,7 @@ export interface BotState {
   reports: Report[];
   moderationLogs: ModerationLog[];
   pollDrafts?: PendingPollDraft[];
+  adminPasswordHash?: string;
 }
 
 export interface EngineResult<T = unknown> {

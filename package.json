@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/bot/engine.test.ts src/bot/supabaseStore.test.ts src/utils/navigation.test.ts src/bot/discordHttp.test.ts",
+    "test": "tsx --test src/bot/engine.test.ts src/bot/supabaseStore.test.ts src/utils/navigation.test.ts src/bot/discordHttp.test.ts src/bot/adminAuth.test.ts",
     "test:supabase": "tsx scripts/test-supabase.ts"
   },
   "dependencies": {

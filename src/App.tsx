@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Menu, MessageSquarePlus, ShieldCheck } from 'lucide-react';
-import { botApi } from './api/client';
+import { botApi, setAuthToken, setUnauthorizedHandler } from './api/client';
 import type { BotRuntimeStatus, BotSettings, BotState, PollVoteVisibility } from './bot/types';
+import { AdminLockScreen } from './components/AdminLockScreen';
 import { AuditFeedView } from './components/AuditFeedView';
 import { CommandsSetupView } from './components/CommandsSetupView';
 import { LandingView } from './components/LandingView';
@@ -76,6 +77,9 @@ export default function App() {
     mode: 'simulator_and_api',
   });
   const [loading, setLoading] = useState(true);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -99,8 +103,47 @@ export default function App() {
     }
   }, []);
 
+  const handleLockConsole = useCallback(() => {
+    setAuthToken(null);
+    setAuthenticated(false);
+    setState(null);
+    setError(null);
+    void botApi.logout().catch(() => {});
+  }, []);
+
   useEffect(() => {
-    loadState();
+    setUnauthorizedHandler(() => {
+      setAuthenticated(false);
+      setState(null);
+      setNeedsSetup(false);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const status = await botApi.getAuthStatus();
+        if (!active) return;
+        setNeedsSetup(status.needsSetup);
+        setAuthenticated(status.authenticated);
+        if (status.authenticated) {
+          await loadState();
+        } else {
+          setLoading(false);
+        }
+      } catch (err) {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : 'Failed to check console lock status');
+        setLoading(false);
+      } finally {
+        if (active) setAuthChecking(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, [loadState]);
 
   const persistNavigation = useCallback((next: NavigationState, historyMode: 'push' | 'replace' = 'push') => {
@@ -203,7 +246,7 @@ export default function App() {
       ).length
     : 0;
 
-  if (loading) {
+  if (authChecking || loading) {
     return (
       <div className="min-h-screen bg-[#0B0E14] flex items-center justify-center p-6">
         <div className="w-full max-w-md bg-[#131722] border border-slate-800 rounded-xl p-6 space-y-3">
@@ -212,6 +255,21 @@ export default function App() {
           <div className="h-4 w-3/4 bg-slate-800/70 rounded animate-pulse" />
         </div>
       </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <AdminLockScreen
+        needsSetup={needsSetup}
+        onAuthenticated={(token) => {
+          setAuthToken(token);
+          setNeedsSetup(false);
+          setAuthenticated(true);
+          setLoading(true);
+          void loadState();
+        }}
+      />
     );
   }
 
@@ -270,6 +328,7 @@ export default function App() {
         runtime={runtime}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        onLockConsole={handleLockConsole}
       />
 
       <div className="flex-1 flex flex-col min-w-0">

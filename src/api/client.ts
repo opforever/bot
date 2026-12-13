@@ -13,12 +13,44 @@ export interface StateResponse {
   runtime: BotRuntimeStatus;
 }
 
+export interface AuthStatusResponse {
+  ok: boolean;
+  authenticated: boolean;
+  needsSetup: boolean;
+}
+
+let inMemoryAuthToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options?.headers as Record<string, string>) || {}),
+  };
+  if (inMemoryAuthToken) {
+    headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+  }
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
     ...options,
+    headers,
   });
   const data = await res.json();
+  if (res.status === 401) {
+    inMemoryAuthToken = null;
+    unauthorizedHandler?.();
+  }
   if (!res.ok) {
     throw new Error(data?.error || 'Request failed');
   }
@@ -26,6 +58,25 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const botApi = {
+  getAuthStatus: () => requestJson<AuthStatusResponse>('/api/auth/status'),
+
+  setupAdminPassword: (password: string) =>
+    requestJson<{ ok: boolean; token: string }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+
+  login: (password: string) =>
+    requestJson<{ ok: boolean; token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+
+  logout: () =>
+    requestJson<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+    }),
+
   getState: () => requestJson<StateResponse>('/api/state'),
 
   switchGuild: (guildId: string) =>

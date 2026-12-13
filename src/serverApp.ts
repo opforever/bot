@@ -38,6 +38,18 @@ import {
   migratePersistedState,
 } from './bot/supabaseStore.js';
 import type { BotState, DiscordTextChannelInfo } from './bot/types.js';
+import {
+  checkLoginRateLimit,
+  clearFailedLogins,
+  extractBearerToken,
+  hashAdminPassword,
+  issueAdminSessionToken,
+  recordFailedLogin,
+  resolveAdminAuthConfig,
+  stripSensitiveStateFields,
+  verifyAdminCredential,
+  verifyAdminSessionToken,
+} from './bot/adminAuth.js';
 
 export interface VeilGuardRuntime {
   app: express.Express;
@@ -147,7 +159,8 @@ export async function createVeilGuardApp(options?: {
   let pendingSyncPromise: Promise<void> = Promise.resolve();
 
   const updateState = (next: BotState, syncOptions?: { forceFullSync?: boolean }) => {
-    state = next;
+    const preservedHash = next.adminPasswordHash ?? state.adminPasswordHash;
+    state = preservedHash ? { ...next, adminPasswordHash: preservedHash } : next;
     lastSnapshotRefreshAt = Date.now();
     savePersistedState(state);
     if (supabaseStore && activeStorageMode === 'supabase') {
@@ -278,12 +291,6 @@ export async function createVeilGuardApp(options?: {
     res.status(result.status).json(result.body);
   });
 
-  app.post('/api/discord/sync-commands', async (_req, res) => {
-    await refreshStateIfServerless();
-    const syncRes = await discordBot.syncSlashCommands();
-    res.status(syncRes.ok ? 200 : 400).json(syncRes);
-  });
-
   app.all('/api/cron/close-polls', async (_req, res) => {
     await refreshStateIfServerless(true);
     const closedCount = await syncPollExpirations();
@@ -299,11 +306,121 @@ export async function createVeilGuardApp(options?: {
     }),
   );
 
+  const getClientIp = (req: express.Request): string => {
+    const fwd = req.header('x-forwarded-for');
+    if (fwd) {
+      const first = fwd.split(',')[0]?.trim();
+      if (first) return first;
+    }
+    return req.ip || 'unknown';
+  };
+
+  app.get('/api/auth/status', async (req, res) => {
+    await refreshStateIfServerless();
+    const cfg = resolveAdminAuthConfig(state);
+    const token = extractBearerToken(req.header('authorization'));
+    const authenticated = verifyAdminSessionToken(token, state);
+    res.json({
+      ok: true,
+      authenticated,
+      needsSetup: cfg.needsSetup,
+    });
+  });
+
+  app.post('/api/auth/setup', async (req, res) => {
+    await refreshStateIfServerless(true);
+    const cfg = resolveAdminAuthConfig(state);
+    if (!cfg.needsSetup) {
+      res.status(409).json({
+        ok: false,
+        error: 'Admin password is already configured.',
+      });
+      return;
+    }
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (rawPassword.length < 8 || rawPassword.length > 256) {
+      res.status(400).json({
+        ok: false,
+        error: 'Password must be between 8 and 256 characters.',
+      });
+      return;
+    }
+    const passwordHash = await hashAdminPassword(rawPassword);
+    updateState({ ...state, adminPasswordHash: passwordHash });
+    if (serverless) await flushPersistence();
+    const token = issueAdminSessionToken(state);
+    res.json({ ok: true, token });
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    const clientIp = getClientIp(req);
+    const limit = checkLoginRateLimit(clientIp);
+    if (!limit.allowed) {
+      res.status(429).json({
+        ok: false,
+        error: `Too many failed attempts. Try again in ${limit.retryAfterSec}s.`,
+      });
+      return;
+    }
+
+    await refreshStateIfServerless();
+    const cfg = resolveAdminAuthConfig(state);
+    if (cfg.needsSetup) {
+      res.status(409).json({
+        ok: false,
+        error: 'Admin password has not been set up yet.',
+      });
+      return;
+    }
+
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!rawPassword || rawPassword.length > 256) {
+      recordFailedLogin(clientIp);
+      res.status(401).json({ ok: false, error: 'Invalid admin password.' });
+      return;
+    }
+
+    const valid = await verifyAdminCredential(rawPassword, state);
+    if (!valid) {
+      recordFailedLogin(clientIp);
+      res.status(401).json({ ok: false, error: 'Invalid admin password.' });
+      return;
+    }
+
+    clearFailedLogins(clientIp);
+    const token = issueAdminSessionToken(state);
+    res.json({ ok: true, token });
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  // Protect all remaining /api/* admin & console routes
+  app.use('/api', async (req, res, next) => {
+    await refreshStateIfServerless();
+    const token = extractBearerToken(req.header('authorization'));
+    if (!verifyAdminSessionToken(token, state)) {
+      res.status(401).json({
+        ok: false,
+        error: 'Admin authentication required.',
+      });
+      return;
+    }
+    next();
+  });
+
+  app.post('/api/discord/sync-commands', async (_req, res) => {
+    await refreshStateIfServerless();
+    const syncRes = await discordBot.syncSlashCommands();
+    res.status(syncRes.ok ? 200 : 400).json(syncRes);
+  });
+
   app.get('/api/state', async (_req, res) => {
     await refreshStateIfServerless();
     await syncPollExpirations();
     res.json({
-      state,
+      state: stripSensitiveStateFields(state),
       runtime: discordBot.getStatus(),
     });
   });
@@ -322,7 +439,7 @@ export async function createVeilGuardApp(options?: {
     }
     updateState(result.state);
     if (serverless) await flushPersistence();
-    res.json({ ok: true, guild: result.data, state: result.state });
+    res.json({ ok: true, guild: result.data, state: stripSensitiveStateFields(state) });
   });
 
   app.get('/api/guilds/:guildId/channels', async (req, res) => {
@@ -344,7 +461,7 @@ export async function createVeilGuardApp(options?: {
         ok: true,
         source: 'discord',
         channels: discordRes.channels,
-        state,
+        state: stripSensitiveStateFields(state),
       });
       return;
     }
@@ -383,7 +500,7 @@ export async function createVeilGuardApp(options?: {
       ok: true,
       source: 'configured',
       channels: fallbackChannels,
-      state,
+      state: stripSensitiveStateFields(state),
     });
   });
 
@@ -423,7 +540,7 @@ export async function createVeilGuardApp(options?: {
     res.json({
       ...syncRes,
       members,
-      state,
+      state: stripSensitiveStateFields(state),
     });
   });
 
@@ -445,7 +562,7 @@ export async function createVeilGuardApp(options?: {
     const switched = switchActiveGuild(reg.state, reg.entry.guildId);
     updateState(switched.state);
     if (serverless) await flushPersistence();
-    res.json({ ok: true, guild: reg.entry, state: switched.state });
+    res.json({ ok: true, guild: reg.entry, state: stripSensitiveStateFields(switched.state) });
   });
 
   app.post('/api/confessions', async (req, res) => {
@@ -479,7 +596,12 @@ export async function createVeilGuardApp(options?: {
     updateState(result.state);
     if (!result.ok) {
       if (serverless) await flushPersistence();
-      res.status(400).json({ ok: false, error: result.error, code: result.code, state: result.state });
+      res.status(400).json({
+        ok: false,
+        error: result.error,
+        code: result.code,
+        state: stripSensitiveStateFields(result.state),
+      });
       return;
     }
     if (result.data?.auditExcludedFromWeb) {
@@ -495,7 +617,11 @@ export async function createVeilGuardApp(options?: {
       }
     }
     if (serverless) await flushPersistence();
-    res.json({ ok: true, confession: result.data, state: result.state });
+    res.json({
+      ok: true,
+      confession: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.post('/api/confessions/:id/review', async (req, res) => {
@@ -531,7 +657,12 @@ export async function createVeilGuardApp(options?: {
       discordNotice = kickRes.note;
     }
     if (serverless) await flushPersistence();
-    res.json({ ok: true, confession: result.data, state: result.state, discordNotice });
+    res.json({
+      ok: true,
+      confession: result.data,
+      state: stripSensitiveStateFields(result.state),
+      discordNotice,
+    });
   });
 
   app.delete('/api/confessions/:id', async (req, res) => {
@@ -550,7 +681,11 @@ export async function createVeilGuardApp(options?: {
     }
     await discordBot.markConfessionRemovedInGuild(result.data);
     if (serverless) await flushPersistence();
-    res.json({ ok: true, confession: result.data, state: result.state });
+    res.json({
+      ok: true,
+      confession: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.post('/api/confessions/:id/replies', async (req, res) => {
@@ -576,7 +711,12 @@ export async function createVeilGuardApp(options?: {
     updateState(result.state);
     if (!result.ok) {
       if (serverless) await flushPersistence();
-      res.status(400).json({ ok: false, error: result.error, code: result.code, state: result.state });
+      res.status(400).json({
+        ok: false,
+        error: result.error,
+        code: result.code,
+        state: stripSensitiveStateFields(result.state),
+      });
       return;
     }
     if (result.data?.auditExcludedFromWeb) {
@@ -593,7 +733,11 @@ export async function createVeilGuardApp(options?: {
       }
     }
     if (serverless) await flushPersistence();
-    res.json({ ok: true, reply: result.data, state: result.state });
+    res.json({
+      ok: true,
+      reply: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.post('/api/polls', async (req, res) => {
@@ -643,7 +787,11 @@ export async function createVeilGuardApp(options?: {
     updateState(result.state);
     if (!result.ok) {
       if (serverless) await flushPersistence();
-      res.status(400).json({ ok: false, error: result.error, state: result.state });
+      res.status(400).json({
+        ok: false,
+        error: result.error,
+        state: stripSensitiveStateFields(result.state),
+      });
       return;
     }
     if (result.data?.auditExcludedFromWeb) {
@@ -659,7 +807,11 @@ export async function createVeilGuardApp(options?: {
       }
     }
     if (serverless) await flushPersistence();
-    res.json({ ok: true, poll: result.data, state: result.state });
+    res.json({
+      ok: true,
+      poll: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.post('/api/polls/:id/vote', async (req, res) => {
@@ -673,10 +825,18 @@ export async function createVeilGuardApp(options?: {
     updateState(result.state);
     if (serverless) await flushPersistence();
     if (!result.ok) {
-      res.status(400).json({ ok: false, error: result.error, state: result.state });
+      res.status(400).json({
+        ok: false,
+        error: result.error,
+        state: stripSensitiveStateFields(result.state),
+      });
       return;
     }
-    res.json({ ok: true, poll: result.data, state: result.state });
+    res.json({
+      ok: true,
+      poll: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.post('/api/polls/:id/close', async (req, res) => {
@@ -694,7 +854,11 @@ export async function createVeilGuardApp(options?: {
     }
     await discordBot.syncClosedPolls([result.data]);
     if (serverless) await flushPersistence();
-    res.json({ ok: true, poll: result.data, state: result.state });
+    res.json({
+      ok: true,
+      poll: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.post('/api/reports', async (req, res) => {
@@ -716,7 +880,11 @@ export async function createVeilGuardApp(options?: {
       res.status(400).json({ ok: false, error: result.error });
       return;
     }
-    res.json({ ok: true, report: result.data, state: result.state });
+    res.json({
+      ok: true,
+      report: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.post('/api/reports/:id/resolve', async (req, res) => {
@@ -753,7 +921,11 @@ export async function createVeilGuardApp(options?: {
       );
     }
     if (serverless) await flushPersistence();
-    res.json({ ok: true, report: result.data, state: result.state });
+    res.json({
+      ok: true,
+      report: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.post('/api/members/:id/ban', async (req, res) => {
@@ -771,7 +943,11 @@ export async function createVeilGuardApp(options?: {
       res.status(400).json({ ok: false, error: result.error });
       return;
     }
-    res.json({ ok: true, member: result.data, state: result.state });
+    res.json({
+      ok: true,
+      member: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.post('/api/members/:id/unban', async (req, res) => {
@@ -788,7 +964,11 @@ export async function createVeilGuardApp(options?: {
       res.status(400).json({ ok: false, error: result.error });
       return;
     }
-    res.json({ ok: true, member: result.data, state: result.state });
+    res.json({
+      ok: true,
+      member: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.post('/api/members/:id/remove', async (req, res) => {
@@ -813,7 +993,12 @@ export async function createVeilGuardApp(options?: {
       resolvedGuildId,
     );
     if (serverless) await flushPersistence();
-    res.json({ ok: true, member: result.data, state: result.state, discordNotice: kickRes.note });
+    res.json({
+      ok: true,
+      member: result.data,
+      state: stripSensitiveStateFields(result.state),
+      discordNotice: kickRes.note,
+    });
   });
 
   app.post('/api/members/:id/restore', async (req, res) => {
@@ -830,7 +1015,11 @@ export async function createVeilGuardApp(options?: {
       res.status(400).json({ ok: false, error: result.error });
       return;
     }
-    res.json({ ok: true, member: result.data, state: result.state });
+    res.json({
+      ok: true,
+      member: result.data,
+      state: stripSensitiveStateFields(result.state),
+    });
   });
 
   app.patch('/api/settings', async (req, res) => {
@@ -858,14 +1047,18 @@ export async function createVeilGuardApp(options?: {
     }
     updateState(updatedState);
     if (serverless) await flushPersistence();
-    res.json({ ok: true, settings: updatedState.settings, state: updatedState });
+    res.json({
+      ok: true,
+      settings: updatedState.settings,
+      state: stripSensitiveStateFields(updatedState),
+    });
   });
 
   app.post('/api/reset-demo', async (_req, res) => {
     const fresh = createInitialSeedState();
     updateState(fresh, { forceFullSync: true });
     if (serverless) await flushPersistence();
-    res.json({ ok: true, state: fresh });
+    res.json({ ok: true, state: stripSensitiveStateFields(state) });
   });
 
   const shutdown = async () => {
