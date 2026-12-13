@@ -12,9 +12,11 @@ import {
   UserX,
   X,
 } from 'lucide-react';
+import { getMemberGuildStatus } from '../bot/engine';
 import type { BotState, Confession, GuildMember } from '../bot/types';
 import { buildAuditCsv, formatAccountAgeDays, formatShortTimestamp } from '../utils/formatters';
 import { Avatar } from './Avatar';
+import { MediaAttachment } from './MediaAttachment';
 
 interface AuditFeedViewProps {
   state: BotState;
@@ -50,6 +52,23 @@ export function AuditFeedView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  const activeGuildId = state.activeGuildId || state.settings.guildId;
+
+  const guildConfessions = useMemo(
+    () => state.confessions.filter((c) => (c.guildId || activeGuildId) === activeGuildId),
+    [state.confessions, activeGuildId],
+  );
+
+  const guildLogs = useMemo(
+    () => state.moderationLogs.filter((l) => (l.guildId || activeGuildId) === activeGuildId),
+    [state.moderationLogs, activeGuildId],
+  );
+
+  const guildReports = useMemo(
+    () => state.reports.filter((r) => (r.guildId || activeGuildId) === activeGuildId),
+    [state.reports, activeGuildId],
+  );
+
   const memberMap = useMemo(() => {
     const map = new Map<string, GuildMember>();
     for (const m of state.members) map.set(m.id, m);
@@ -58,7 +77,7 @@ export function AuditFeedView({
 
   const filteredConfessions = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return state.confessions.filter((c) => {
+    return guildConfessions.filter((c) => {
       if (channelFilter !== 'all' && c.channelId !== channelFilter) return false;
       if (statusFilter === 'flagged') {
         if (c.flaggedKeywords.length === 0) return false;
@@ -74,15 +93,18 @@ export function AuditFeedView({
         `#${c.number}`.includes(q)
       );
     });
-  }, [state.confessions, search, statusFilter, channelFilter]);
+  }, [guildConfessions, search, statusFilter, channelFilter]);
 
   const stats = useMemo(() => {
-    const total = state.confessions.length;
-    const pending = state.confessions.filter((c) => c.status === 'pending').length;
-    const openReports = state.reports.filter((r) => r.status === 'open').length;
-    const restricted = state.members.filter((m) => m.confessionBanned || m.removedFromServer).length;
+    const total = guildConfessions.length;
+    const pending = guildConfessions.filter((c) => c.status === 'pending').length;
+    const openReports = guildReports.filter((r) => r.status === 'open').length;
+    const restricted = state.members.filter((m) => {
+      const st = getMemberGuildStatus(m, activeGuildId, activeGuildId);
+      return st.confessionBanned || st.removedFromServer;
+    }).length;
     return { total, pending, openReports, restricted };
-  }, [state]);
+  }, [guildConfessions, guildReports, state.members, activeGuildId]);
 
   const handleCopyId = async (id: string) => {
     try {
@@ -258,7 +280,7 @@ export function AuditFeedView({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Activity Log ({state.moderationLogs.length})
+                Activity Log ({guildLogs.length})
               </button>
             </div>
           </div>
@@ -266,28 +288,40 @@ export function AuditFeedView({
 
         {auditTab === 'activity' ? (
           <div className="divide-y divide-slate-200">
-            {state.moderationLogs.map((log) => (
-              <div
-                key={log.id}
-                className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
-              >
-                <div className="space-y-0.5 min-w-0">
-                  <div className="font-semibold text-slate-900">{log.summary}</div>
-                  <div className="text-slate-500 break-words">
-                    {log.details} · Actor: @{log.actorUsername}
+            {guildLogs.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                No moderation logs recorded for {state.settings.guildName} yet.
+              </div>
+            ) : (
+              guildLogs.map((log) => (
+                <div
+                  key={log.id}
+                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-semibold text-slate-900">{log.summary}</div>
+                    <div className="text-slate-500 break-words">
+                      {log.details} · Actor: @{log.actorUsername}
+                    </div>
+                  </div>
+                  <div className="font-mono tabular-nums text-slate-500 whitespace-nowrap shrink-0">
+                    {formatShortTimestamp(log.createdAt)}
                   </div>
                 </div>
-                <div className="font-mono tabular-nums text-slate-500 whitespace-nowrap shrink-0">
-                  {formatShortTimestamp(log.createdAt)}
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         ) : filteredConfessions.length === 0 ? (
           <div className="p-12 text-center space-y-3">
-            <p className="text-sm font-medium text-slate-900">No confessions match your filters</p>
+            <p className="text-sm font-medium text-slate-900">
+              {guildConfessions.length === 0
+                ? `No confessions in ${state.settings.guildName} yet`
+                : 'No confessions match your filters'}
+            </p>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Try clearing your search filter or submit a test confession in the Live Discord Simulator.
+              {guildConfessions.length === 0
+                ? 'Confessions submitted via Discord /confess or the Discord Simulator will appear here with full unmasked author logs.'
+                : 'Try clearing your search filter or submit a test confession in the Live Discord Simulator.'}
             </p>
             <button
               type="button"
@@ -301,6 +335,9 @@ export function AuditFeedView({
           <div className="divide-y divide-slate-200">
             {filteredConfessions.map((conf) => {
               const member = memberMap.get(conf.authorId);
+              const memberStatus = member
+                ? getMemberGuildStatus(member, activeGuildId, activeGuildId)
+                : null;
               const ageDays = formatAccountAgeDays(conf.authorAccountCreatedAt);
               const isBusy = busyId === conf.id;
 
@@ -357,19 +394,22 @@ export function AuditFeedView({
                       )}
                     </div>
 
-                    <p className="text-sm text-slate-900 leading-relaxed whitespace-pre-wrap break-words">
-                      {conf.content}
-                    </p>
+                    {conf.content.trim() ? (
+                      <p className="text-sm text-slate-900 leading-relaxed whitespace-pre-wrap break-words">
+                        {conf.content}
+                      </p>
+                    ) : (
+                      <p className="text-xs italic text-slate-500">[Media attachment only]</p>
+                    )}
 
                     {conf.imageUrl && (
-                      <div className="pt-1">
-                        <img
-                          src={conf.imageUrl}
-                          alt={`Attachment for confession #${conf.number}`}
-                          referrerPolicy="no-referrer"
-                          className="max-h-40 rounded-lg border border-slate-200 object-cover"
-                        />
-                      </div>
+                      <MediaAttachment
+                        url={conf.imageUrl}
+                        fileName={conf.attachmentName}
+                        contentType={conf.attachmentContentType}
+                        alt={`Attachment for confession #${conf.number}`}
+                        variant="light"
+                      />
                     )}
 
                     <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-slate-500">
@@ -419,10 +459,10 @@ export function AuditFeedView({
                       </div>
                       <div className="text-xs text-slate-500 tabular-nums">
                         Account {ageDays}d old
-                        {member?.removedFromServer && (
+                        {memberStatus?.removedFromServer && (
                           <span className="text-rose-700 font-medium"> · Removed from server</span>
                         )}
-                        {!member?.removedFromServer && member?.confessionBanned && (
+                        {!memberStatus?.removedFromServer && memberStatus?.confessionBanned && (
                           <span className="text-amber-700 font-medium"> · Confess-banned</span>
                         )}
                       </div>
@@ -467,7 +507,7 @@ export function AuditFeedView({
                       </button>
                     )}
 
-                    {!member?.confessionBanned && member?.role !== 'admin' && (
+                    {!memberStatus?.confessionBanned && member?.role !== 'admin' && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -488,7 +528,7 @@ export function AuditFeedView({
                       </button>
                     )}
 
-                    {!member?.removedFromServer && member?.role !== 'admin' && (
+                    {!memberStatus?.removedFromServer && member?.role !== 'admin' && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -545,9 +585,24 @@ export function AuditFeedView({
             <div className="p-6 overflow-y-auto space-y-6">
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-slate-500">Submitted Message</div>
-                <p className="text-sm text-slate-900 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-4">
-                  {activeSelected.content}
-                </p>
+                {activeSelected.content.trim() ? (
+                  <p className="text-sm text-slate-900 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-4 whitespace-pre-wrap break-words">
+                    {activeSelected.content}
+                  </p>
+                ) : (
+                  <p className="text-xs italic text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    [Media attachment only]
+                  </p>
+                )}
+                {activeSelected.imageUrl && (
+                  <MediaAttachment
+                    url={activeSelected.imageUrl}
+                    fileName={activeSelected.attachmentName}
+                    contentType={activeSelected.attachmentContentType}
+                    alt={`Attachment for confession #${activeSelected.number}`}
+                    variant="light"
+                  />
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-slate-200 pt-5">
@@ -598,7 +653,21 @@ export function AuditFeedView({
                             {formatShortTimestamp(rep.createdAt)}
                           </span>
                         </div>
-                        <p className="text-sm text-slate-800">{rep.content}</p>
+                        {rep.content.trim() && (
+                          <p className="text-sm text-slate-800 whitespace-pre-wrap break-words">
+                            {rep.content}
+                          </p>
+                        )}
+                        {rep.imageUrl && (
+                          <MediaAttachment
+                            url={rep.imageUrl}
+                            fileName={rep.attachmentName}
+                            contentType={rep.attachmentContentType}
+                            alt="Reply attachment"
+                            variant="light"
+                            compact
+                          />
+                        )}
                       </div>
                     ))}
                   </div>

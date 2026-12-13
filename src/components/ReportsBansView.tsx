@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { CheckCircle2, RotateCcw, ShieldBan, Trash2, UserX } from 'lucide-react';
+import { getMemberGuildStatus } from '../bot/engine';
 import type { BotState } from '../bot/types';
 import { formatAccountAgeDays, formatShortTimestamp } from '../utils/formatters';
 import { Avatar } from './Avatar';
@@ -26,8 +27,10 @@ export function ReportsBansView({
 }: ReportsBansViewProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const openReports = state.reports.filter((r) => r.status === 'open');
-  const closedReports = state.reports.filter((r) => r.status !== 'open');
+  const activeGuildId = state.activeGuildId || state.settings.guildId;
+  const guildReports = state.reports.filter((r) => (r.guildId || activeGuildId) === activeGuildId);
+  const openReports = guildReports.filter((r) => r.status === 'open');
+  const closedReports = guildReports.filter((r) => r.status !== 'open');
 
   return (
     <div className="space-y-8">
@@ -37,7 +40,7 @@ export function ReportsBansView({
           <div>
             <h2 className="text-base font-bold text-slate-900">Member Reports Queue (/report)</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Reports filed by server members automatically surface the unmasked confession author to staff.
+              Reports filed in {state.settings.guildName} automatically surface the unmasked confession author to staff.
             </p>
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-600">
@@ -45,9 +48,9 @@ export function ReportsBansView({
           </span>
         </div>
 
-        {state.reports.length === 0 ? (
+        {guildReports.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
-            No reports have been filed yet.
+            No reports have been filed in {state.settings.guildName} yet.
           </div>
         ) : (
           <div className="divide-y divide-slate-200">
@@ -195,7 +198,10 @@ export function ReportsBansView({
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
               {state.members.map((member) => {
-                const postCount = state.confessions.filter((c) => c.authorId === member.id).length;
+                const postCount = state.confessions.filter(
+                  (c) => (c.guildId || activeGuildId) === activeGuildId && c.authorId === member.id,
+                ).length;
+                const status = getMemberGuildStatus(member, activeGuildId, activeGuildId);
                 const ageDays = formatAccountAgeDays(member.accountCreatedAt);
                 return (
                   <tr key={member.id} className="hover:bg-slate-50/70">
@@ -215,18 +221,18 @@ export function ReportsBansView({
                       {postCount}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-800">
-                      {member.warningCount}
+                      {status.warningCount}
                     </td>
                     <td className="py-3 px-4 font-mono text-xs tabular-nums text-slate-600">
                       {ageDays}d
                     </td>
                     <td className="py-3 px-4 text-xs">
-                      {member.removedFromServer ? (
+                      {status.removedFromServer ? (
                         <span className="inline-flex items-center gap-1 text-rose-700 font-medium">
                           <UserX className="h-3.5 w-3.5" />
                           Removed from Server
                         </span>
-                      ) : member.confessionBanned ? (
+                      ) : status.confessionBanned ? (
                         <span className="inline-flex items-center gap-1 text-amber-700 font-medium">
                           <ShieldBan className="h-3.5 w-3.5" />
                           Confess-Banned
@@ -243,7 +249,7 @@ export function ReportsBansView({
                         <span className="text-xs text-slate-400">Protected Admin</span>
                       ) : (
                         <div className="inline-flex items-center gap-2">
-                          {member.removedFromServer ? (
+                          {status.removedFromServer ? (
                             <button
                               type="button"
                               onClick={() => onRestoreMember(member.id)}
@@ -254,7 +260,7 @@ export function ReportsBansView({
                             </button>
                           ) : (
                             <>
-                              {member.confessionBanned ? (
+                              {status.confessionBanned ? (
                                 <button
                                   type="button"
                                   onClick={() => onUnbanMember(member.id)}

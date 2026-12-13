@@ -1,4 +1,4 @@
-import type { BotRuntimeStatus, BotSettings, BotState } from '../bot/types';
+import type { BotRuntimeStatus, BotSettings, BotState, GuildConfigEntry, PollVoteVisibility } from '../bot/types';
 
 export interface StateResponse {
   state: BotState;
@@ -20,11 +20,26 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
 export const botApi = {
   getState: () => requestJson<StateResponse>('/api/state'),
 
+  switchGuild: (guildId: string) =>
+    requestJson<{ ok: boolean; guild: GuildConfigEntry; state: BotState }>('/api/guilds/switch', {
+      method: 'POST',
+      body: JSON.stringify({ guildId }),
+    }),
+
+  addGuild: (guildName: string, guildId?: string) =>
+    requestJson<{ ok: boolean; guild: GuildConfigEntry; state: BotState }>('/api/guilds', {
+      method: 'POST',
+      body: JSON.stringify({ guildName, guildId }),
+    }),
+
   submitConfession: (payload: {
+    guildId?: string;
     authorId: string;
     channelId: string;
     content: string;
     imageUrl?: string;
+    attachmentName?: string;
+    attachmentContentType?: string;
     customColor?: string;
   }) =>
     requestJson<{ ok: boolean; state: BotState }>('/api/confessions', {
@@ -61,7 +76,14 @@ export const botApi = {
     confessionId: string,
     authorId: string,
     content: string,
-    options?: { imageUrl?: string; customColor?: string; delivery?: 'public' | 'dm' },
+    options?: {
+      guildId?: string;
+      imageUrl?: string;
+      attachmentName?: string;
+      attachmentContentType?: string;
+      customColor?: string;
+      delivery?: 'public' | 'dm';
+    },
   ) =>
     requestJson<{ ok: boolean; state: BotState }>(
       `/api/confessions/${encodeURIComponent(confessionId)}/replies`,
@@ -72,11 +94,18 @@ export const botApi = {
     ),
 
   createPoll: (payload: {
+    guildId?: string;
     channelId: string;
     question: string;
     options: string[];
+    requireExplicitOptions?: boolean;
     allowMultiple: boolean;
+    durationSeconds?: number;
+    durationLabel?: string;
+    voteVisibility?: PollVoteVisibility;
     imageUrl?: string;
+    attachmentName?: string;
+    attachmentContentType?: string;
     customColor?: string;
     authorId: string;
   }) =>
@@ -91,10 +120,16 @@ export const botApi = {
       body: JSON.stringify({ userId, optionId }),
     }),
 
-  fileReport: (confessionId: string, reporterId: string, reason: string) =>
+  closePoll: (pollId: string, actorId: string) =>
+    requestJson<{ ok: boolean; state: BotState }>(`/api/polls/${encodeURIComponent(pollId)}/close`, {
+      method: 'POST',
+      body: JSON.stringify({ actorId }),
+    }),
+
+  fileReport: (confessionId: string, reporterId: string, reason: string, guildId?: string) =>
     requestJson<{ ok: boolean; state: BotState }>('/api/reports', {
       method: 'POST',
-      body: JSON.stringify({ confessionId, reporterId, reason }),
+      body: JSON.stringify({ guildId, confessionId, reporterId, reason }),
     }),
 
   resolveReport: (
@@ -110,33 +145,33 @@ export const botApi = {
       },
     ),
 
-  banMember: (memberId: string, adminId: string, reason?: string) =>
+  banMember: (memberId: string, adminId: string, reason?: string, guildId?: string) =>
     requestJson<{ ok: boolean; state: BotState }>(`/api/members/${encodeURIComponent(memberId)}/ban`, {
       method: 'POST',
-      body: JSON.stringify({ adminId, reason }),
+      body: JSON.stringify({ guildId, adminId, reason }),
     }),
 
-  unbanMember: (memberId: string, adminId: string) =>
+  unbanMember: (memberId: string, adminId: string, guildId?: string) =>
     requestJson<{ ok: boolean; state: BotState }>(`/api/members/${encodeURIComponent(memberId)}/unban`, {
       method: 'POST',
-      body: JSON.stringify({ adminId }),
+      body: JSON.stringify({ guildId, adminId }),
     }),
 
-  removeMember: (memberId: string, adminId: string, reason?: string) =>
+  removeMember: (memberId: string, adminId: string, reason?: string, guildId?: string) =>
     requestJson<{ ok: boolean; state: BotState; discordNotice?: string }>(
       `/api/members/${encodeURIComponent(memberId)}/remove`,
       {
         method: 'POST',
-        body: JSON.stringify({ adminId, reason }),
+        body: JSON.stringify({ guildId, adminId, reason }),
       },
     ),
 
-  restoreMember: (memberId: string, adminId: string) =>
+  restoreMember: (memberId: string, adminId: string, guildId?: string) =>
     requestJson<{ ok: boolean; state: BotState }>(
       `/api/members/${encodeURIComponent(memberId)}/restore`,
       {
         method: 'POST',
-        body: JSON.stringify({ adminId }),
+        body: JSON.stringify({ guildId, adminId }),
       },
     ),
 
@@ -144,10 +179,11 @@ export const botApi = {
     settings: Partial<BotSettings>,
     adminId: string,
     nextConfessionNumber?: number,
+    guildId?: string,
   ) =>
     requestJson<{ ok: boolean; state: BotState }>('/api/settings', {
       method: 'PATCH',
-      body: JSON.stringify({ settings, adminId, nextConfessionNumber }),
+      body: JSON.stringify({ guildId, settings, adminId, nextConfessionNumber }),
     }),
 
   resetDemo: () =>

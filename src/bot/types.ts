@@ -1,5 +1,15 @@
 export type MemberRole = 'member' | 'moderator' | 'admin';
 
+export interface GuildRestrictionState {
+  confessionBanned: boolean;
+  removedFromServer: boolean;
+  banReason?: string;
+  bannedAt?: string;
+  removedReason?: string;
+  removedAt?: string;
+  warningCount: number;
+}
+
 export interface GuildMember {
   id: string;
   username: string;
@@ -15,6 +25,8 @@ export interface GuildMember {
   removedReason?: string;
   removedAt?: string;
   warningCount: number;
+  guildIds?: string[];
+  guildRestrictions?: Record<string, GuildRestrictionState>;
 }
 
 export type ConfessionStatus = 'published' | 'pending' | 'rejected' | 'deleted';
@@ -27,6 +39,8 @@ export interface Confession {
   channelName: string;
   content: string;
   imageUrl?: string;
+  attachmentName?: string;
+  attachmentContentType?: string;
   authorId: string;
   authorUsername: string;
   authorDisplayName: string;
@@ -50,10 +64,13 @@ export interface Confession {
 
 export interface ConfessionReply {
   id: string;
+  guildId?: string;
   confessionId: string;
   confessionNumber: number;
   content: string;
   imageUrl?: string;
+  attachmentName?: string;
+  attachmentContentType?: string;
   embedColor?: string;
   delivery?: 'public' | 'dm';
   authorId: string;
@@ -79,17 +96,29 @@ export interface PollVoterRecord {
   votedAt: string;
 }
 
+export type PollVoteVisibility = 'during' | 'at_end';
+
 export interface Poll {
   id: string;
+  guildId?: string;
   number: number;
   channelId: string;
   channelName: string;
   question: string;
   imageUrl?: string;
+  attachmentName?: string;
+  attachmentContentType?: string;
   embedColor?: string;
   options: PollOption[];
   voterRecords: PollVoterRecord[];
   allowMultiple: boolean;
+  voteVisibility: PollVoteVisibility;
+  durationSeconds?: number;
+  durationLabel?: string;
+  endsAt?: string;
+  closedAt?: string;
+  discordMessageId?: string;
+  discordChannelId?: string;
   status: 'active' | 'closed';
   authorId: string;
   authorUsername: string;
@@ -99,6 +128,7 @@ export interface Poll {
 
 export interface Report {
   id: string;
+  guildId?: string;
   confessionId: string;
   confessionNumber: number;
   reporterId: string;
@@ -129,6 +159,7 @@ export type ModerationActionType =
 
 export interface ModerationLog {
   id: string;
+  guildId?: string;
   action: ModerationActionType;
   actorId: string;
   actorUsername: string;
@@ -167,6 +198,14 @@ export interface BotSettings {
   maxConfessionLength: number;
 }
 
+export interface GuildConfigEntry {
+  guildId: string;
+  guildName: string;
+  nextConfessionNumber: number;
+  nextPollNumber: number;
+  settings: BotSettings;
+}
+
 export interface BotRuntimeStatus {
   discordConnected: boolean;
   botTag: string | null;
@@ -178,9 +217,11 @@ export interface BotRuntimeStatus {
 }
 
 export interface BotState {
+  activeGuildId?: string;
   nextConfessionNumber: number;
   nextPollNumber: number;
   settings: BotSettings;
+  guildConfigs?: GuildConfigEntry[];
   members: GuildMember[];
   confessions: Confession[];
   replies: ConfessionReply[];

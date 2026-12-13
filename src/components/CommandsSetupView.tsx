@@ -14,19 +14,19 @@ const SLASH_COMMAND_LIST = [
     desc: 'Automatically creates or links #confessions and private staff-only #mod-audit-logs in your server.',
   },
   {
-    cmd: '/confess [message] [channel] [image]',
+    cmd: '/confess [message] [attachment] [channel]',
     access: 'All Members',
-    desc: 'Posts an anonymous numbered confession embed to the chosen channel while logging the real author ID & metadata to staff.',
+    desc: 'Posts an anonymous numbered confession (with optional image, video, or audio attachment) while logging the confession, attachment, and real author metadata to staff.',
   },
   {
-    cmd: '/reply [confession_id] [message]',
+    cmd: '/reply [confession_id] [message] [attachment]',
     access: 'All Members',
-    desc: 'Creates or replies inside a dedicated Discord thread attached to that confession. Author identity is hidden publicly and logged for admins.',
+    desc: 'Creates or replies inside a dedicated Discord thread attached to that confession, supporting images, videos, and audio with full admin audit logging.',
   },
   {
-    cmd: '/poll [question] [option1..4]',
+    cmd: '/poll [question] [ends_in] [vote_visibility] [attachment]',
     access: 'All Members',
-    desc: 'Creates an interactive anonymous community poll with live percentage bars and vote tracking.',
+    desc: 'Opens an interactive 2-step poll builder (or creates immediately) with 2–10 options, Add/Delete controls, duration presets (5m–7d + custom), and a toggle to show votes during the poll or reveal at poll end. Works independently across 2+ Discord servers.',
   },
   {
     cmd: '/report [confession_id] [reason]',

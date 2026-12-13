@@ -1,15 +1,18 @@
+import { useState } from 'react';
 import {
   ArrowLeft,
   CheckSquare,
   FileText,
   MessageSquareCode,
+  Plus,
+  Server,
   Settings,
   ShieldAlert,
   Terminal,
   X,
 } from 'lucide-react';
 import { BOT_EMBLEM_URL } from '../bot/seed';
-import type { BotRuntimeStatus } from '../bot/types';
+import type { BotRuntimeStatus, GuildConfigEntry } from '../bot/types';
 
 export type NavTab = 'audit' | 'review' | 'simulator' | 'reports' | 'settings' | 'setup';
 
@@ -18,6 +21,10 @@ interface SidebarProps {
   onSelectTab: (tab: NavTab) => void;
   onReturnHome: () => void;
   guildName: string;
+  activeGuildId: string;
+  guildConfigs: GuildConfigEntry[];
+  onSelectGuild: (guildId: string) => Promise<void>;
+  onAddGuild: (guildName: string) => Promise<void>;
   pendingCount: number;
   openReportsCount: number;
   runtime: BotRuntimeStatus;
@@ -30,12 +37,20 @@ export function Sidebar({
   onSelectTab,
   onReturnHome,
   guildName,
+  activeGuildId,
+  guildConfigs,
+  onSelectGuild,
+  onAddGuild,
   pendingCount,
   openReportsCount,
   runtime,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
+  const [addingGuild, setAddingGuild] = useState(false);
+  const [newGuildName, setNewGuildName] = useState('');
+  const [busyGuild, setBusyGuild] = useState(false);
+
   const navItems: {
     id: NavTab;
     label: string;
@@ -49,6 +64,20 @@ export function Sidebar({
     { id: 'settings', label: 'Server Settings', icon: Settings },
     { id: 'setup', label: 'Commands & Setup', icon: Terminal },
   ];
+
+  const handleCreateGuild = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newGuildName.trim();
+    if (!trimmed) return;
+    setBusyGuild(true);
+    try {
+      await onAddGuild(trimmed);
+      setNewGuildName('');
+      setAddingGuild(false);
+    } finally {
+      setBusyGuild(false);
+    }
+  };
 
   const content = (
     <div className="flex h-full flex-col bg-white border-r border-slate-200 w-64">
@@ -74,13 +103,88 @@ export function Sidebar({
         </button>
       </div>
 
-      <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-xs font-medium text-slate-500 truncate">{guildName}</p>
-          <p className="text-xs text-slate-400 mt-0.5 truncate">
-            {runtime.discordConnected ? `Connected: ${runtime.botTag}` : 'All features unlocked free'}
-          </p>
+      <div className="px-4 py-3 border-b border-slate-100 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor="sidebar-guild-switcher"
+            className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+          >
+            <Server className="h-3 w-3 text-slate-400" />
+            Active Server ({guildConfigs.length})
+          </label>
+          <button
+            type="button"
+            onClick={() => setAddingGuild((v) => !v)}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:text-indigo-800 whitespace-nowrap"
+          >
+            <Plus className="h-3 w-3" />
+            Add Server
+          </button>
         </div>
+
+        <select
+          id="sidebar-guild-switcher"
+          aria-label="Switch Discord server"
+          disabled={busyGuild}
+          value={activeGuildId}
+          onChange={async (e) => {
+            setBusyGuild(true);
+            try {
+              await onSelectGuild(e.target.value);
+            } finally {
+              setBusyGuild(false);
+            }
+          }}
+          className="w-full px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate"
+        >
+          {guildConfigs.map((g) => (
+            <option key={g.guildId} value={g.guildId}>
+              {g.guildName}
+            </option>
+          ))}
+        </select>
+
+        {addingGuild && (
+          <form onSubmit={handleCreateGuild} className="space-y-1.5 pt-1">
+            <label htmlFor="new-server-name" className="sr-only">
+              New server name
+            </label>
+            <input
+              id="new-server-name"
+              type="text"
+              required
+              value={newGuildName}
+              onChange={(e) => setNewGuildName(e.target.value)}
+              placeholder="e.g. QA Sandbox Server"
+              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            <div className="flex items-center gap-1.5">
+              <button
+                type="submit"
+                disabled={busyGuild}
+                className="flex-1 px-2.5 py-1 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-md disabled:opacity-50"
+              >
+                Create
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddingGuild(false);
+                  setNewGuildName('');
+                }}
+                className="px-2.5 py-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
+        <p className="text-[11px] text-slate-400 truncate">
+          {runtime.discordConnected
+            ? `Connected: ${runtime.botTag}`
+            : `${guildName} · All features free`}
+        </p>
       </div>
 
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Main navigation">

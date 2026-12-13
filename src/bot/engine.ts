@@ -1,17 +1,229 @@
+import {
+  DEFAULT_POLL_DURATION_SECONDS,
+  MAX_POLL_DURATION_SECONDS,
+  MAX_POLL_OPTIONS,
+  MIN_POLL_DURATION_SECONDS,
+  formatDurationLabel,
+  isPollExpired,
+} from '../utils/poll';
 import type {
   BotSettings,
   BotState,
   Confession,
   ConfessionReply,
   EngineResult,
+  GuildConfigEntry,
   GuildMember,
+  GuildRestrictionState,
   ModerationLog,
   Poll,
+  PollVoteVisibility,
   Report,
 } from './types';
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function buildDefaultGuildConfig(guildId: string, guildName: string): GuildConfigEntry {
+  return {
+    guildId,
+    guildName,
+    nextConfessionNumber: 1,
+    nextPollNumber: 1,
+    settings: {
+      guildId,
+      guildName,
+      channels: [
+        {
+          id: `ch-${guildId}-confessions`,
+          name: '#confessions',
+          topic: 'Anonymous community confessions. Moderated 24/7 by server staff.',
+          allowImages: true,
+          allowReplies: true,
+        },
+      ],
+      modLogChannelName: '#mod-audit-logs',
+      reviewMode: false,
+      autoFlagKeywords: [],
+      autoBlockKeywords: [],
+      cooldownSeconds: 0,
+      embedColor: '#5865F2',
+      randomEmbedColors: true,
+      footerText: '',
+      notifyUsersOfAuditLogs: true,
+      allowImages: true,
+      allowReplies: true,
+      allowPolls: true,
+      maxConfessionLength: 1800,
+    },
+  };
+}
+
+export function getNormalizedGuildConfigs(state: BotState): GuildConfigEntry[] {
+  const primaryId = state.activeGuildId || state.settings.guildId;
+  if (state.guildConfigs && state.guildConfigs.length > 0) {
+    return state.guildConfigs.map((g) =>
+      g.guildId === primaryId
+        ? {
+            ...g,
+            guildName: state.settings.guildName || g.guildName,
+            nextConfessionNumber: state.nextConfessionNumber,
+            nextPollNumber: state.nextPollNumber,
+            settings: state.settings,
+          }
+        : g,
+    );
+  }
+  return [
+    {
+      guildId: state.settings.guildId,
+      guildName: state.settings.guildName,
+      nextConfessionNumber: state.nextConfessionNumber,
+      nextPollNumber: state.nextPollNumber,
+      settings: state.settings,
+    },
+  ];
+}
+
+export function resolveGuildContext(
+  state: BotState,
+  guildId?: string,
+  fallbackGuildName?: string,
+): { configs: GuildConfigEntry[]; target: GuildConfigEntry; activeGuildId: string } {
+  const activeGuildId = state.activeGuildId || state.settings.guildId;
+  const targetGuildId = guildId || activeGuildId;
+  const configs = getNormalizedGuildConfigs(state);
+  const found = configs.find((g) => g.guildId === targetGuildId);
+  if (found) {
+    return { configs, target: found, activeGuildId };
+  }
+  const created = buildDefaultGuildConfig(targetGuildId, fallbackGuildName || `Server ${targetGuildId.slice(-4)}`);
+  return { configs: [...configs, created], target: created, activeGuildId };
+}
+
+function commitGuildEntry(
+  state: BotState,
+  configs: GuildConfigEntry[],
+  updatedTarget: GuildConfigEntry,
+): BotState {
+  const activeGuildId = state.activeGuildId || state.settings.guildId;
+  const nextConfigs = configs.some((g) => g.guildId === updatedTarget.guildId)
+    ? configs.map((g) => (g.guildId === updatedTarget.guildId ? updatedTarget : g))
+    : [...configs, updatedTarget];
+
+  const isActive = updatedTarget.guildId === activeGuildId;
+  return {
+    ...state,
+    activeGuildId,
+    guildConfigs: nextConfigs,
+    ...(isActive
+      ? {
+          settings: updatedTarget.settings,
+          nextConfessionNumber: updatedTarget.nextConfessionNumber,
+          nextPollNumber: updatedTarget.nextPollNumber,
+        }
+      : {}),
+  };
+}
+
+export function getMemberGuildStatus(
+  member: GuildMember,
+  guildId: string,
+  primaryGuildId?: string,
+): GuildRestrictionState {
+  if (member.guildRestrictions?.[guildId]) {
+    return member.guildRestrictions[guildId];
+  }
+  const hasPerGuildRecords =
+    Boolean(member.guildRestrictions) && Object.keys(member.guildRestrictions || {}).length > 0;
+  if (!hasPerGuildRecords && (!primaryGuildId || guildId === primaryGuildId)) {
+    return {
+      confessionBanned: member.confessionBanned,
+      removedFromServer: member.removedFromServer,
+      banReason: member.banReason,
+      bannedAt: member.bannedAt,
+      removedReason: member.removedReason,
+      removedAt: member.removedAt,
+      warningCount: member.warningCount,
+    };
+  }
+  return {
+    confessionBanned: false,
+    removedFromServer: false,
+    warningCount: 0,
+  };
+}
+
+export function ensureGuildRegistered(
+  prevState: BotState,
+  guild: { guildId: string; guildName: string },
+  _nowIso: string = new Date().toISOString(),
+): { state: BotState; entry: GuildConfigEntry; created: boolean } {
+  const configs = getNormalizedGuildConfigs(prevState);
+  const existing = configs.find((g) => g.guildId === guild.guildId);
+  if (existing) {
+    if (guild.guildName && existing.guildName !== guild.guildName) {
+      const updated: GuildConfigEntry = {
+        ...existing,
+        guildName: guild.guildName,
+        settings: { ...existing.settings, guildName: guild.guildName },
+      };
+      return { state: commitGuildEntry(prevState, configs, updated), entry: updated, created: false };
+    }
+    return {
+      state: {
+        ...prevState,
+        activeGuildId: prevState.activeGuildId || prevState.settings.guildId,
+        guildConfigs: configs,
+      },
+      entry: existing,
+      created: false,
+    };
+  }
+
+  const createdEntry = buildDefaultGuildConfig(guild.guildId, guild.guildName);
+  const nextState = commitGuildEntry(prevState, configs, createdEntry);
+  return { state: nextState, entry: createdEntry, created: true };
+}
+
+export function switchActiveGuild(
+  prevState: BotState,
+  guildId: string,
+): EngineResult<GuildConfigEntry> {
+  const configs = getNormalizedGuildConfigs(prevState);
+  const target = configs.find((g) => g.guildId === guildId);
+  if (!target) {
+    return { ok: false, code: 'NOT_FOUND', error: 'Server workspace not found.', state: prevState };
+  }
+  const previousPrimary = prevState.activeGuildId || prevState.settings.guildId;
+  const syncedMembers = prevState.members.map((m) => {
+    const status = getMemberGuildStatus(m, target.guildId, previousPrimary);
+    return {
+      ...m,
+      confessionBanned: status.confessionBanned,
+      removedFromServer: status.removedFromServer,
+      banReason: status.banReason,
+      bannedAt: status.bannedAt,
+      removedReason: status.removedReason,
+      removedAt: status.removedAt,
+      warningCount: status.warningCount,
+    };
+  });
+
+  return {
+    ok: true,
+    data: target,
+    state: {
+      ...prevState,
+      activeGuildId: target.guildId,
+      guildConfigs: configs,
+      settings: target.settings,
+      nextConfessionNumber: target.nextConfessionNumber,
+      nextPollNumber: target.nextPollNumber,
+      members: syncedMembers,
+    },
+  };
 }
 
 const NAMED_EMBED_COLORS: Record<string, string> = {
@@ -57,9 +269,13 @@ export function parseCustomEmbedColor(raw?: string): string | undefined {
 export function checkContentFilters(
   content: string,
   settings: BotSettings,
+  allowEmptyWithAttachment = false,
 ): { valid: boolean; error?: string; blockedHits: string[]; flaggedHits: string[] } {
   const trimmed = content.trim();
   if (!trimmed) {
+    if (allowEmptyWithAttachment) {
+      return { valid: true, blockedHits: [], flaggedHits: [] };
+    }
     return { valid: false, error: 'Confession message cannot be empty.', blockedHits: [], flaggedHits: [] };
   }
   if (trimmed.length > settings.maxConfessionLength) {
@@ -98,11 +314,15 @@ export function getCooldownRemainingSeconds(
   state: BotState,
   authorId: string,
   nowMs: number,
+  guildId?: string,
 ): number {
-  const cooldown = state.settings.cooldownSeconds;
+  const { target } = resolveGuildContext(state, guildId);
+  const cooldown = target.settings.cooldownSeconds;
   if (cooldown <= 0) return 0;
 
-  const userConfessions = state.confessions.filter((c) => c.authorId === authorId);
+  const userConfessions = state.confessions.filter(
+    (c) => c.authorId === authorId && (!guildId || c.guildId === target.guildId),
+  );
   if (userConfessions.length === 0) return 0;
 
   let latestMs = 0;
@@ -122,11 +342,26 @@ export function getCooldownRemainingSeconds(
 
 export function findOrRegisterMember(
   state: BotState,
-  memberInput: Partial<GuildMember> & { id: string; username: string },
+  memberInput: Partial<GuildMember> & { id: string; username: string; guildId?: string },
   nowIso: string,
 ): { state: BotState; member: GuildMember } {
+  const targetGuildId = memberInput.guildId || state.activeGuildId || state.settings.guildId;
   const existing = state.members.find((m) => m.id === memberInput.id);
   if (existing) {
+    const hasGuild = existing.guildIds?.includes(targetGuildId);
+    if (memberInput.guildId && !hasGuild) {
+      const updatedMember: GuildMember = {
+        ...existing,
+        guildIds: [...(existing.guildIds || []), targetGuildId],
+      };
+      return {
+        state: {
+          ...state,
+          members: state.members.map((m) => (m.id === existing.id ? updatedMember : m)),
+        },
+        member: updatedMember,
+      };
+    }
     return { state, member: existing };
   }
   const created: GuildMember = {
@@ -140,6 +375,7 @@ export function findOrRegisterMember(
     confessionBanned: false,
     removedFromServer: false,
     warningCount: 0,
+    guildIds: targetGuildId ? [targetGuildId] : undefined,
   };
   return {
     state: { ...state, members: [...state.members, created] },
@@ -148,10 +384,13 @@ export function findOrRegisterMember(
 }
 
 export interface SubmitConfessionInput {
+  guildId?: string;
   authorId: string;
   channelId: string;
   content: string;
   imageUrl?: string;
+  attachmentName?: string;
+  attachmentContentType?: string;
   customColor?: string;
   source?: 'discord' | 'simulator';
   discordMessageId?: string;
@@ -163,11 +402,13 @@ export function submitConfession(
   input: SubmitConfessionInput,
   nowIso: string = new Date().toISOString(),
 ): EngineResult<Confession> {
+  const { configs, target: targetGuild, activeGuildId } = resolveGuildContext(prevState, input.guildId);
   const member = prevState.members.find((m) => m.id === input.authorId);
   if (!member) {
     return { ok: false, code: 'NOT_FOUND', error: 'Member not found in server directory.', state: prevState };
   }
-  if (member.removedFromServer) {
+  const memberStatus = getMemberGuildStatus(member, targetGuild.guildId, activeGuildId);
+  if (memberStatus.removedFromServer) {
     return {
       ok: false,
       code: 'REMOVED',
@@ -175,31 +416,36 @@ export function submitConfession(
       state: prevState,
     };
   }
-  if (member.confessionBanned) {
+  if (memberStatus.confessionBanned) {
     return {
       ok: false,
       code: 'BANNED',
-      error: `You are banned from submitting confessions${member.banReason ? ` (${member.banReason})` : ''}.`,
+      error: `You are banned from submitting confessions${memberStatus.banReason ? ` (${memberStatus.banReason})` : ''}.`,
       state: prevState,
     };
   }
 
-  const channel = prevState.settings.channels.find((c) => c.id === input.channelId);
+  const channel = targetGuild.settings.channels.find((c) => c.id === input.channelId);
   if (!channel) {
     return { ok: false, code: 'NOT_FOUND', error: 'Selected confession channel does not exist.', state: prevState };
   }
 
   const cleanImage = input.imageUrl?.trim() || undefined;
-  if (cleanImage && (!prevState.settings.allowImages || !channel.allowImages)) {
+  if (cleanImage && (!targetGuild.settings.allowImages || !channel.allowImages)) {
     return {
       ok: false,
       code: 'DISABLED',
-      error: `Image attachments are disabled in ${channel.name}.`,
+      error: `Media attachments are disabled in ${channel.name}.`,
       state: prevState,
     };
   }
 
-  const remainingCooldown = getCooldownRemainingSeconds(prevState, member.id, Date.parse(nowIso));
+  const remainingCooldown = getCooldownRemainingSeconds(
+    prevState,
+    member.id,
+    Date.parse(nowIso),
+    targetGuild.guildId,
+  );
   if (remainingCooldown > 0) {
     return {
       ok: false,
@@ -209,11 +455,12 @@ export function submitConfession(
     };
   }
 
-  const filterCheck = checkContentFilters(input.content, prevState.settings);
+  const filterCheck = checkContentFilters(input.content, targetGuild.settings, Boolean(cleanImage));
   if (!filterCheck.valid) {
     if (filterCheck.blockedHits.length > 0) {
       const blockedLog: ModerationLog = {
         id: makeId('log'),
+        guildId: targetGuild.guildId,
         action: 'auto_blocked',
         actorId: member.id,
         actorUsername: member.username,
@@ -223,9 +470,21 @@ export function submitConfession(
         details: `Matched blocked terms (${filterCheck.blockedHits.join(', ')}) in ${channel.name}: "${input.content.trim().slice(0, 140)}"`,
         createdAt: nowIso,
       };
-      const updatedMembers = prevState.members.map((m) =>
-        m.id === member.id ? { ...m, warningCount: m.warningCount + 1 } : m,
-      );
+      const updatedMembers = prevState.members.map((m) => {
+        if (m.id !== member.id) return m;
+        const nextStatus: GuildRestrictionState = {
+          ...memberStatus,
+          warningCount: memberStatus.warningCount + 1,
+        };
+        return {
+          ...m,
+          ...(targetGuild.guildId === activeGuildId ? { warningCount: nextStatus.warningCount } : {}),
+          guildRestrictions: {
+            ...(m.guildRestrictions || {}),
+            [targetGuild.guildId]: nextStatus,
+          },
+        };
+      });
       return {
         ok: false,
         code: 'BLOCKED_WORD',
@@ -249,15 +508,15 @@ export function submitConfession(
     '#5865F2',
   ];
 
-  const confessionNumber = prevState.nextConfessionNumber;
-  const needsReview = prevState.settings.reviewMode || filterCheck.flaggedHits.length > 0;
+  const confessionNumber = targetGuild.nextConfessionNumber;
+  const needsReview = targetGuild.settings.reviewMode || filterCheck.flaggedHits.length > 0;
   const status = needsReview ? 'pending' : 'published';
   const parsedCustom = parseCustomEmbedColor(input.customColor);
   const chosenColor = parsedCustom
     ? parsedCustom
-    : prevState.settings.randomEmbedColors
+    : targetGuild.settings.randomEmbedColors
       ? VIBRANT_EMBED_COLORS[confessionNumber % VIBRANT_EMBED_COLORS.length]
-      : prevState.settings.embedColor;
+      : targetGuild.settings.embedColor;
 
   const baseId = `conf-${confessionNumber}`;
   const uniqueId = prevState.confessions.some((c) => c.id === baseId) ? makeId(baseId) : baseId;
@@ -265,11 +524,13 @@ export function submitConfession(
   const newConfession: Confession = {
     id: uniqueId,
     number: confessionNumber,
-    guildId: prevState.settings.guildId,
+    guildId: targetGuild.guildId,
     channelId: channel.id,
     channelName: channel.name,
     content: input.content.trim(),
     imageUrl: cleanImage,
+    attachmentName: cleanImage ? input.attachmentName?.trim() || undefined : undefined,
+    attachmentContentType: cleanImage ? input.attachmentContentType?.trim() || undefined : undefined,
     authorId: member.id,
     authorUsername: member.username,
     authorDisplayName: member.displayName,
@@ -293,6 +554,7 @@ export function submitConfession(
       : '';
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuild.guildId,
     action: 'confession_submitted',
     actorId: member.id,
     actorUsername: member.username,
@@ -307,12 +569,17 @@ export function submitConfession(
     createdAt: nowIso,
   };
 
+  const updatedGuildEntry: GuildConfigEntry = {
+    ...targetGuild,
+    nextConfessionNumber: confessionNumber + 1,
+  };
+  const stateWithGuild = commitGuildEntry(prevState, configs, updatedGuildEntry);
+
   return {
     ok: true,
     data: newConfession,
     state: {
-      ...prevState,
-      nextConfessionNumber: confessionNumber + 1,
+      ...stateWithGuild,
       confessions: [newConfession, ...prevState.confessions],
       moderationLogs: [logEntry, ...prevState.moderationLogs],
     },
@@ -333,6 +600,8 @@ export function reviewConfession(
   if (!confession) {
     return { ok: false, code: 'NOT_FOUND', error: 'Confession not found.', state: prevState };
   }
+  const activeGuildId = prevState.activeGuildId || prevState.settings.guildId;
+  const targetGuildId = confession.guildId || activeGuildId;
   const admin = prevState.members.find((m) => m.id === input.adminId);
   const adminName = admin?.username || 'admin';
 
@@ -348,7 +617,12 @@ export function reviewConfession(
         reviewNote: input.note?.trim() || undefined,
       };
     }
-    if (input.decision === 'reject_remove' && c.authorId === confession.authorId && c.status === 'pending') {
+    if (
+      input.decision === 'reject_remove' &&
+      c.authorId === confession.authorId &&
+      c.guildId === targetGuildId &&
+      c.status === 'pending'
+    ) {
       return {
         ...c,
         status: 'rejected' as Confession['status'],
@@ -364,6 +638,7 @@ export function reviewConfession(
   const newLogs: ModerationLog[] = [
     {
       id: makeId('log'),
+      guildId: targetGuildId,
       action: input.decision === 'approve' ? 'confession_approved' : 'confession_rejected',
       actorId: input.adminId,
       actorUsername: adminName,
@@ -383,20 +658,42 @@ export function reviewConfession(
     const reason = input.note?.trim() || `Violated rules in Confession #${confession.number}`;
     updatedMembers = updatedMembers.map((m) => {
       if (m.id !== confession.authorId) return m;
-      return {
-        ...m,
+      const currStatus = getMemberGuildStatus(m, targetGuildId, activeGuildId);
+      const nextRestriction: GuildRestrictionState = {
+        ...currStatus,
         confessionBanned: true,
         banReason: reason,
-        bannedAt: m.bannedAt || nowIso,
-        removedFromServer: input.decision === 'reject_remove' ? true : m.removedFromServer,
-        removedReason: input.decision === 'reject_remove' ? reason : m.removedReason,
-        removedAt: input.decision === 'reject_remove' ? nowIso : m.removedAt,
-        warningCount: m.warningCount + 1,
+        bannedAt: currStatus.bannedAt || nowIso,
+        removedFromServer:
+          input.decision === 'reject_remove' ? true : currStatus.removedFromServer,
+        removedReason:
+          input.decision === 'reject_remove' ? reason : currStatus.removedReason,
+        removedAt: input.decision === 'reject_remove' ? nowIso : currStatus.removedAt,
+        warningCount: currStatus.warningCount + 1,
+      };
+      return {
+        ...m,
+        ...(targetGuildId === activeGuildId
+          ? {
+              confessionBanned: nextRestriction.confessionBanned,
+              banReason: nextRestriction.banReason,
+              bannedAt: nextRestriction.bannedAt,
+              removedFromServer: nextRestriction.removedFromServer,
+              removedReason: nextRestriction.removedReason,
+              removedAt: nextRestriction.removedAt,
+              warningCount: nextRestriction.warningCount,
+            }
+          : {}),
+        guildRestrictions: {
+          ...(m.guildRestrictions || {}),
+          [targetGuildId]: nextRestriction,
+        },
       };
     });
 
     newLogs.unshift({
       id: makeId('log'),
+      guildId: targetGuildId,
       action: input.decision === 'reject_remove' ? 'member_removed' : 'confess_banned',
       actorId: input.adminId,
       actorUsername: adminName,
@@ -435,6 +732,7 @@ export function deleteConfession(
   if (!target) {
     return { ok: false, code: 'NOT_FOUND', error: 'Confession not found.', state: prevState };
   }
+  const targetGuildId = target.guildId || prevState.activeGuildId || prevState.settings.guildId;
   const admin = prevState.members.find((m) => m.id === input.adminId);
   const adminName = admin?.username || 'admin';
 
@@ -452,6 +750,7 @@ export function deleteConfession(
 
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuildId,
     action: 'confession_deleted',
     actorId: input.adminId,
     actorUsername: adminName,
@@ -477,17 +776,29 @@ export function deleteConfession(
 export function submitReply(
   prevState: BotState,
   input: {
+    guildId?: string;
     confessionId: string;
     authorId: string;
     content: string;
     imageUrl?: string;
+    attachmentName?: string;
+    attachmentContentType?: string;
     customColor?: string;
     delivery?: 'public' | 'dm';
     source?: 'discord' | 'simulator';
   },
   nowIso: string = new Date().toISOString(),
 ): EngineResult<ConfessionReply> {
-  if (!prevState.settings.allowReplies) {
+  const confession = prevState.confessions.find((c) => c.id === input.confessionId);
+  if (!confession || confession.status !== 'published') {
+    return { ok: false, code: 'NOT_FOUND', error: 'Published confession not found.', state: prevState };
+  }
+  const { target: targetGuild, activeGuildId } = resolveGuildContext(
+    prevState,
+    input.guildId || confession.guildId,
+  );
+
+  if (!targetGuild.settings.allowReplies) {
     return { ok: false, code: 'DISABLED', error: 'Anonymous replies are currently disabled.', state: prevState };
   }
 
@@ -495,19 +806,15 @@ export function submitReply(
   if (!member) {
     return { ok: false, code: 'NOT_FOUND', error: 'Member not found.', state: prevState };
   }
-  if (member.removedFromServer) {
+  const memberStatus = getMemberGuildStatus(member, targetGuild.guildId, activeGuildId);
+  if (memberStatus.removedFromServer) {
     return { ok: false, code: 'REMOVED', error: 'Removed members cannot post replies.', state: prevState };
   }
-  if (member.confessionBanned) {
+  if (memberStatus.confessionBanned) {
     return { ok: false, code: 'BANNED', error: 'Confession-banned members cannot post replies.', state: prevState };
   }
 
-  const confession = prevState.confessions.find((c) => c.id === input.confessionId);
-  if (!confession || confession.status !== 'published') {
-    return { ok: false, code: 'NOT_FOUND', error: 'Published confession not found.', state: prevState };
-  }
-
-  const channel = prevState.settings.channels.find((c) => c.id === confession.channelId);
+  const channel = targetGuild.settings.channels.find((c) => c.id === confession.channelId);
   if (channel && !channel.allowReplies) {
     return {
       ok: false,
@@ -517,7 +824,8 @@ export function submitReply(
     };
   }
 
-  const filterCheck = checkContentFilters(input.content, prevState.settings);
+  const cleanImage = input.imageUrl?.trim() || undefined;
+  const filterCheck = checkContentFilters(input.content, targetGuild.settings, Boolean(cleanImage));
   if (!filterCheck.valid) {
     return {
       ok: false,
@@ -527,15 +835,17 @@ export function submitReply(
     };
   }
 
-  const cleanImage = input.imageUrl?.trim() || undefined;
   const parsedColor = parseCustomEmbedColor(input.customColor) || confession.embedColor;
 
   const reply: ConfessionReply = {
     id: makeId('rep'),
+    guildId: targetGuild.guildId,
     confessionId: confession.id,
     confessionNumber: confession.number,
     content: input.content.trim(),
     imageUrl: cleanImage,
+    attachmentName: cleanImage ? input.attachmentName?.trim() || undefined : undefined,
+    attachmentContentType: cleanImage ? input.attachmentContentType?.trim() || undefined : undefined,
     embedColor: parsedColor,
     delivery: 'public',
     authorId: member.id,
@@ -554,6 +864,7 @@ export function submitReply(
 
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuild.guildId,
     action: 'reply_submitted',
     actorId: member.id,
     actorUsername: member.username,
@@ -580,56 +891,101 @@ export function submitReply(
 export function createPoll(
   prevState: BotState,
   input: {
+    guildId?: string;
     channelId: string;
     question: string;
     options?: string[];
+    requireExplicitOptions?: boolean;
     imageUrl?: string;
+    attachmentName?: string;
+    attachmentContentType?: string;
     customColor?: string;
     allowMultiple?: boolean;
+    durationSeconds?: number;
+    durationLabel?: string;
+    voteVisibility?: PollVoteVisibility;
     authorId: string;
     source?: 'discord' | 'simulator';
   },
   nowIso: string = new Date().toISOString(),
 ): EngineResult<Poll> {
-  if (!prevState.settings.allowPolls) {
+  const { configs, target: targetGuild, activeGuildId } = resolveGuildContext(prevState, input.guildId);
+  if (!targetGuild.settings.allowPolls) {
     return { ok: false, code: 'DISABLED', error: 'Anonymous polls are disabled.', state: prevState };
   }
   const member = prevState.members.find((m) => m.id === input.authorId);
-  if (!member || member.removedFromServer || member.confessionBanned) {
+  if (!member) {
     return { ok: false, code: 'BANNED', error: 'You are not permitted to create polls.', state: prevState };
   }
-  const channel = prevState.settings.channels.find((c) => c.id === input.channelId);
+  const memberStatus = getMemberGuildStatus(member, targetGuild.guildId, activeGuildId);
+  if (memberStatus.removedFromServer || memberStatus.confessionBanned) {
+    return { ok: false, code: 'BANNED', error: 'You are not permitted to create polls.', state: prevState };
+  }
+  const channel = targetGuild.settings.channels.find((c) => c.id === input.channelId);
   if (!channel) {
     return { ok: false, code: 'NOT_FOUND', error: 'Channel not found.', state: prevState };
   }
   const question = input.question.trim();
   const providedOptions = (input.options || []).map((o) => o.trim()).filter((o) => o.length > 0);
+  if (input.requireExplicitOptions && providedOptions.length < 2) {
+    return { ok: false, code: 'VALIDATION', error: 'Add at least 2 options to submit a poll.', state: prevState };
+  }
   const cleanOptions = providedOptions.length === 0 ? ['Yes', 'No'] : providedOptions;
   if (!question) {
     return { ok: false, code: 'VALIDATION', error: 'Poll question cannot be empty.', state: prevState };
   }
-  if (cleanOptions.length < 2 || cleanOptions.length > 5) {
-    return { ok: false, code: 'VALIDATION', error: 'Polls require between 2 and 5 options.', state: prevState };
+  if (cleanOptions.length < 2 || cleanOptions.length > MAX_POLL_OPTIONS) {
+    return {
+      ok: false,
+      code: 'VALIDATION',
+      error: `Polls require between 2 and ${MAX_POLL_OPTIONS} options.`,
+      state: prevState,
+    };
   }
 
-  const pollNumber = prevState.nextPollNumber;
+  const rawDuration =
+    typeof input.durationSeconds === 'number' && Number.isFinite(input.durationSeconds)
+      ? Math.round(input.durationSeconds)
+      : DEFAULT_POLL_DURATION_SECONDS;
+  const durationSeconds = Math.min(
+    MAX_POLL_DURATION_SECONDS,
+    Math.max(MIN_POLL_DURATION_SECONDS, rawDuration),
+  );
+  const durationLabel = input.durationLabel?.trim() || formatDurationLabel(durationSeconds);
+  const createdMs = Date.parse(nowIso);
+  const endsAt = Number.isNaN(createdMs)
+    ? undefined
+    : new Date(createdMs + durationSeconds * 1000).toISOString();
+  const voteVisibility: PollVoteVisibility =
+    input.voteVisibility === 'at_end' ? 'at_end' : 'during';
+
+  const pollNumber = targetGuild.nextPollNumber;
+  const basePollId = `poll-${pollNumber}`;
+  const uniquePollId = prevState.polls.some((p) => p.id === basePollId) ? makeId(basePollId) : basePollId;
   const parsedColor = parseCustomEmbedColor(input.customColor) || '#5865F2';
   const cleanImage = input.imageUrl?.trim() || undefined;
   const poll: Poll = {
-    id: `poll-${pollNumber}`,
+    id: uniquePollId,
+    guildId: targetGuild.guildId,
     number: pollNumber,
     channelId: channel.id,
     channelName: channel.name,
     question,
     imageUrl: cleanImage,
+    attachmentName: cleanImage ? input.attachmentName?.trim() || undefined : undefined,
+    attachmentContentType: cleanImage ? input.attachmentContentType?.trim() || undefined : undefined,
     embedColor: parsedColor,
     options: cleanOptions.map((label, idx) => ({
-      id: `opt-${pollNumber}-${idx + 1}`,
+      id: `opt-${uniquePollId}-${idx + 1}`,
       label,
       votes: 0,
     })),
     voterRecords: [],
     allowMultiple: Boolean(input.allowMultiple),
+    voteVisibility,
+    durationSeconds,
+    durationLabel,
+    endsAt,
     status: 'active',
     authorId: member.id,
     authorUsername: member.username,
@@ -639,22 +995,28 @@ export function createPoll(
 
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuild.guildId,
     action: 'poll_created',
     actorId: member.id,
     actorUsername: member.username,
     targetUserId: member.id,
     targetUsername: member.username,
     summary: `Anonymous Poll #${pollNumber} created in ${channel.name} by @${member.username}`,
-    details: question,
+    details: `${question} · Ends in ${durationLabel} · ${voteVisibility === 'at_end' ? 'Reveal votes at end' : 'Show votes during poll'}`,
     createdAt: nowIso,
   };
+
+  const updatedGuildEntry: GuildConfigEntry = {
+    ...targetGuild,
+    nextPollNumber: pollNumber + 1,
+  };
+  const stateWithGuild = commitGuildEntry(prevState, configs, updatedGuildEntry);
 
   return {
     ok: true,
     data: poll,
     state: {
-      ...prevState,
-      nextPollNumber: pollNumber + 1,
+      ...stateWithGuild,
       polls: [poll, ...prevState.polls],
       moderationLogs: [logEntry, ...prevState.moderationLogs],
     },
@@ -670,11 +1032,23 @@ export function votePoll(
   if (!poll) {
     return { ok: false, code: 'NOT_FOUND', error: 'Poll not found.', state: prevState };
   }
-  if (poll.status !== 'active') {
-    return { ok: false, code: 'VALIDATION', error: 'This poll is closed.', state: prevState };
+  const nowMs = Date.parse(nowIso);
+  if (isPollExpired(poll, Number.isNaN(nowMs) ? Date.now() : nowMs)) {
+    const expiredState =
+      poll.status === 'active'
+        ? {
+            ...prevState,
+            polls: prevState.polls.map((p) =>
+              p.id === poll.id ? { ...p, status: 'closed' as const, closedAt: nowIso } : p,
+            ),
+          }
+        : prevState;
+    return { ok: false, code: 'VALIDATION', error: 'This poll has ended.', state: expiredState };
   }
+  const activeGuildId = prevState.activeGuildId || prevState.settings.guildId;
+  const pollGuildId = poll.guildId || activeGuildId;
   const member = prevState.members.find((m) => m.id === input.userId);
-  if (!member || member.removedFromServer) {
+  if (!member || getMemberGuildStatus(member, pollGuildId, activeGuildId).removedFromServer) {
     return { ok: false, code: 'REMOVED', error: 'Member cannot vote.', state: prevState };
   }
   const targetOption = poll.options.find((o) => o.id === input.optionId);
@@ -741,17 +1115,75 @@ export function votePoll(
   };
 }
 
+export function closePoll(
+  prevState: BotState,
+  input: { pollId: string; actorId: string },
+  nowIso: string = new Date().toISOString(),
+): EngineResult<Poll> {
+  const poll = prevState.polls.find((p) => p.id === input.pollId);
+  if (!poll) {
+    return { ok: false, code: 'NOT_FOUND', error: 'Poll not found.', state: prevState };
+  }
+  const closedPoll: Poll = {
+    ...poll,
+    status: 'closed',
+    closedAt: poll.closedAt || nowIso,
+  };
+  return {
+    ok: true,
+    data: closedPoll,
+    state: {
+      ...prevState,
+      polls: prevState.polls.map((p) => (p.id === poll.id ? closedPoll : p)),
+    },
+  };
+}
+
+export function closeExpiredPolls(
+  prevState: BotState,
+  nowIso: string = new Date().toISOString(),
+): { state: BotState; closedPolls: Poll[] } {
+  const parsedNow = Date.parse(nowIso);
+  const nowMs = Number.isNaN(parsedNow) ? Date.now() : parsedNow;
+  const closedPolls: Poll[] = [];
+  let changed = false;
+
+  const updatedPolls = prevState.polls.map((poll) => {
+    if (poll.status === 'active' && isPollExpired(poll, nowMs)) {
+      changed = true;
+      const closed: Poll = { ...poll, status: 'closed', closedAt: nowIso };
+      closedPolls.push(closed);
+      return closed;
+    }
+    return poll;
+  });
+
+  if (!changed) {
+    return { state: prevState, closedPolls: [] };
+  }
+
+  return {
+    state: {
+      ...prevState,
+      polls: updatedPolls,
+    },
+    closedPolls,
+  };
+}
+
 export function fileReport(
   prevState: BotState,
-  input: { confessionId: string; reporterId: string; reason: string },
+  input: { guildId?: string; confessionId: string; reporterId: string; reason: string },
   nowIso: string = new Date().toISOString(),
 ): EngineResult<Report> {
   const confession = prevState.confessions.find((c) => c.id === input.confessionId);
   if (!confession) {
     return { ok: false, code: 'NOT_FOUND', error: 'Confession not found.', state: prevState };
   }
+  const activeGuildId = prevState.activeGuildId || prevState.settings.guildId;
+  const targetGuildId = input.guildId || confession.guildId || activeGuildId;
   const reporter = prevState.members.find((m) => m.id === input.reporterId);
-  if (!reporter || reporter.removedFromServer) {
+  if (!reporter || getMemberGuildStatus(reporter, targetGuildId, activeGuildId).removedFromServer) {
     return { ok: false, code: 'NOT_FOUND', error: 'Reporting member not found.', state: prevState };
   }
   const reason = input.reason.trim();
@@ -761,6 +1193,7 @@ export function fileReport(
 
   const report: Report = {
     id: makeId('repcase'),
+    guildId: targetGuildId,
     confessionId: confession.id,
     confessionNumber: confession.number,
     reporterId: reporter.id,
@@ -772,6 +1205,7 @@ export function fileReport(
 
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuildId,
     action: 'report_filed',
     actorId: reporter.id,
     actorUsername: reporter.username,
@@ -807,6 +1241,8 @@ export function resolveReport(
   if (!report) {
     return { ok: false, code: 'NOT_FOUND', error: 'Report not found.', state: prevState };
   }
+  const targetGuildId =
+    report.guildId || prevState.activeGuildId || prevState.settings.guildId;
   const admin = prevState.members.find((m) => m.id === input.adminId);
   const adminName = admin?.username || 'admin';
 
@@ -828,13 +1264,23 @@ export function resolveReport(
       if (input.action === 'ban_author') {
         nextState = banMemberFromConfessions(
           nextState,
-          { targetUserId: targetConf.authorId, adminId: input.adminId, reason: report.reason },
+          {
+            guildId: targetConf.guildId || targetGuildId,
+            targetUserId: targetConf.authorId,
+            adminId: input.adminId,
+            reason: report.reason,
+          },
           nowIso,
         ).state;
       } else {
         nextState = removeMemberFromServer(
           nextState,
-          { targetUserId: targetConf.authorId, adminId: input.adminId, reason: report.reason },
+          {
+            guildId: targetConf.guildId || targetGuildId,
+            targetUserId: targetConf.authorId,
+            adminId: input.adminId,
+            reason: report.reason,
+          },
           nowIso,
         ).state;
       }
@@ -852,6 +1298,7 @@ export function resolveReport(
 
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuildId,
     action: 'report_resolved',
     actorId: input.adminId,
     actorUsername: adminName,
@@ -874,27 +1321,47 @@ export function resolveReport(
 
 export function banMemberFromConfessions(
   prevState: BotState,
-  input: { targetUserId: string; adminId: string; reason?: string },
+  input: { guildId?: string; targetUserId: string; adminId: string; reason?: string },
   nowIso: string = new Date().toISOString(),
 ): EngineResult<GuildMember> {
   const target = prevState.members.find((m) => m.id === input.targetUserId);
   if (!target) {
     return { ok: false, code: 'NOT_FOUND', error: 'Member not found.', state: prevState };
   }
+  const activeGuildId = prevState.activeGuildId || prevState.settings.guildId;
+  const targetGuildId = input.guildId || activeGuildId;
   const admin = prevState.members.find((m) => m.id === input.adminId);
   const adminName = admin?.username || 'admin';
   const reason = input.reason?.trim() || 'Banned from submitting confessions by moderator';
+  const prevStatus = getMemberGuildStatus(target, targetGuildId, activeGuildId);
 
-  const updatedMember: GuildMember = {
-    ...target,
+  const nextRestriction: GuildRestrictionState = {
+    ...prevStatus,
     confessionBanned: true,
     banReason: reason,
     bannedAt: nowIso,
-    warningCount: target.warningCount + 1,
+    warningCount: prevStatus.warningCount + 1,
+  };
+
+  const updatedMember: GuildMember = {
+    ...target,
+    ...(targetGuildId === activeGuildId
+      ? {
+          confessionBanned: true,
+          banReason: reason,
+          bannedAt: nowIso,
+          warningCount: nextRestriction.warningCount,
+        }
+      : {}),
+    guildRestrictions: {
+      ...(target.guildRestrictions || {}),
+      [targetGuildId]: nextRestriction,
+    },
   };
 
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuildId,
     action: 'confess_banned',
     actorId: input.adminId,
     actorUsername: adminName,
@@ -918,25 +1385,44 @@ export function banMemberFromConfessions(
 
 export function unbanMemberFromConfessions(
   prevState: BotState,
-  input: { targetUserId: string; adminId: string },
+  input: { guildId?: string; targetUserId: string; adminId: string },
   nowIso: string = new Date().toISOString(),
 ): EngineResult<GuildMember> {
   const target = prevState.members.find((m) => m.id === input.targetUserId);
   if (!target) {
     return { ok: false, code: 'NOT_FOUND', error: 'Member not found.', state: prevState };
   }
+  const activeGuildId = prevState.activeGuildId || prevState.settings.guildId;
+  const targetGuildId = input.guildId || activeGuildId;
   const admin = prevState.members.find((m) => m.id === input.adminId);
   const adminName = admin?.username || 'admin';
+  const prevStatus = getMemberGuildStatus(target, targetGuildId, activeGuildId);
 
-  const updatedMember: GuildMember = {
-    ...target,
+  const nextRestriction: GuildRestrictionState = {
+    ...prevStatus,
     confessionBanned: false,
     banReason: undefined,
     bannedAt: undefined,
   };
 
+  const updatedMember: GuildMember = {
+    ...target,
+    ...(targetGuildId === activeGuildId
+      ? {
+          confessionBanned: false,
+          banReason: undefined,
+          bannedAt: undefined,
+        }
+      : {}),
+    guildRestrictions: {
+      ...(target.guildRestrictions || {}),
+      [targetGuildId]: nextRestriction,
+    },
+  };
+
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuildId,
     action: 'confess_unbanned',
     actorId: input.adminId,
     actorUsername: adminName,
@@ -960,7 +1446,7 @@ export function unbanMemberFromConfessions(
 
 export function removeMemberFromServer(
   prevState: BotState,
-  input: { targetUserId: string; adminId: string; reason?: string },
+  input: { guildId?: string; targetUserId: string; adminId: string; reason?: string },
   nowIso: string = new Date().toISOString(),
 ): EngineResult<GuildMember> {
   const target = prevState.members.find((m) => m.id === input.targetUserId);
@@ -970,28 +1456,50 @@ export function removeMemberFromServer(
   if (target.role === 'admin') {
     return { ok: false, code: 'VALIDATION', error: 'Cannot remove a server administrator.', state: prevState };
   }
+  const activeGuildId = prevState.activeGuildId || prevState.settings.guildId;
+  const targetGuildId = input.guildId || activeGuildId;
   const admin = prevState.members.find((m) => m.id === input.adminId);
   const adminName = admin?.username || 'admin';
   const reason = input.reason?.trim() || 'Removed from server for inappropriate confessions';
+  const prevStatus = getMemberGuildStatus(target, targetGuildId, activeGuildId);
 
-  const updatedMember: GuildMember = {
-    ...target,
+  const nextRestriction: GuildRestrictionState = {
+    ...prevStatus,
     confessionBanned: true,
     removedFromServer: true,
     banReason: reason,
-    bannedAt: target.bannedAt || nowIso,
+    bannedAt: prevStatus.bannedAt || nowIso,
     removedReason: reason,
     removedAt: nowIso,
   };
 
+  const updatedMember: GuildMember = {
+    ...target,
+    ...(targetGuildId === activeGuildId
+      ? {
+          confessionBanned: true,
+          removedFromServer: true,
+          banReason: reason,
+          bannedAt: nextRestriction.bannedAt,
+          removedReason: reason,
+          removedAt: nowIso,
+        }
+      : {}),
+    guildRestrictions: {
+      ...(target.guildRestrictions || {}),
+      [targetGuildId]: nextRestriction,
+    },
+  };
+
   const updatedConfessions = prevState.confessions.map((c) =>
-    c.authorId === target.id && c.status === 'pending'
+    c.authorId === target.id && c.guildId === targetGuildId && c.status === 'pending'
       ? { ...c, status: 'rejected' as const, reviewedBy: adminName, reviewedAt: nowIso, reviewNote: reason }
       : c,
   );
 
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuildId,
     action: 'member_removed',
     actorId: input.adminId,
     actorUsername: adminName,
@@ -1016,18 +1524,21 @@ export function removeMemberFromServer(
 
 export function restoreMemberToServer(
   prevState: BotState,
-  input: { targetUserId: string; adminId: string },
+  input: { guildId?: string; targetUserId: string; adminId: string },
   nowIso: string = new Date().toISOString(),
 ): EngineResult<GuildMember> {
   const target = prevState.members.find((m) => m.id === input.targetUserId);
   if (!target) {
     return { ok: false, code: 'NOT_FOUND', error: 'Member not found.', state: prevState };
   }
+  const activeGuildId = prevState.activeGuildId || prevState.settings.guildId;
+  const targetGuildId = input.guildId || activeGuildId;
   const admin = prevState.members.find((m) => m.id === input.adminId);
   const adminName = admin?.username || 'admin';
+  const prevStatus = getMemberGuildStatus(target, targetGuildId, activeGuildId);
 
-  const updatedMember: GuildMember = {
-    ...target,
+  const nextRestriction: GuildRestrictionState = {
+    ...prevStatus,
     removedFromServer: false,
     confessionBanned: false,
     removedReason: undefined,
@@ -1036,8 +1547,27 @@ export function restoreMemberToServer(
     bannedAt: undefined,
   };
 
+  const updatedMember: GuildMember = {
+    ...target,
+    ...(targetGuildId === activeGuildId
+      ? {
+          removedFromServer: false,
+          confessionBanned: false,
+          removedReason: undefined,
+          removedAt: undefined,
+          banReason: undefined,
+          bannedAt: undefined,
+        }
+      : {}),
+    guildRestrictions: {
+      ...(target.guildRestrictions || {}),
+      [targetGuildId]: nextRestriction,
+    },
+  };
+
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuildId,
     action: 'member_restored',
     actorId: input.adminId,
     actorUsername: adminName,
@@ -1064,11 +1594,21 @@ export function updateSettings(
   partial: Partial<BotSettings>,
   adminId: string,
   nowIso: string = new Date().toISOString(),
+  guildId?: string,
 ): EngineResult<BotSettings> {
+  const { configs, target: targetGuild } = resolveGuildContext(
+    prevState,
+    guildId || partial.guildId,
+    partial.guildName,
+  );
   const nextSettings: BotSettings = {
-    ...prevState.settings,
+    ...targetGuild.settings,
     ...partial,
-    channels: partial.channels && partial.channels.length > 0 ? partial.channels : prevState.settings.channels,
+    guildId: targetGuild.guildId,
+    channels:
+      partial.channels && partial.channels.length > 0
+        ? partial.channels
+        : targetGuild.settings.channels,
   };
 
   const admin = prevState.members.find((m) => m.id === adminId);
@@ -1076,6 +1616,7 @@ export function updateSettings(
 
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuild.guildId,
     action: 'settings_updated',
     actorId: adminId,
     actorUsername: adminName,
@@ -1084,12 +1625,18 @@ export function updateSettings(
     createdAt: nowIso,
   };
 
+  const updatedGuildEntry: GuildConfigEntry = {
+    ...targetGuild,
+    guildName: nextSettings.guildName,
+    settings: nextSettings,
+  };
+  const nextState = commitGuildEntry(prevState, configs, updatedGuildEntry);
+
   return {
     ok: true,
     data: nextSettings,
     state: {
-      ...prevState,
-      settings: nextSettings,
+      ...nextState,
       moderationLogs: [logEntry, ...prevState.moderationLogs],
     },
   };
@@ -1100,6 +1647,7 @@ export function setNextConfessionNumber(
   nextNumber: number,
   adminId: string,
   nowIso: string = new Date().toISOString(),
+  guildId?: string,
 ): EngineResult<number> {
   const cleanNum = Math.floor(Number(nextNumber));
   if (!Number.isFinite(cleanNum) || cleanNum < 1) {
@@ -1111,27 +1659,35 @@ export function setNextConfessionNumber(
     };
   }
 
+  const { configs, target: targetGuild } = resolveGuildContext(prevState, guildId);
   const admin = prevState.members.find((m) => m.id === adminId);
   const adminName = admin?.username || 'admin';
 
   const logEntry: ModerationLog = {
     id: makeId('log'),
+    guildId: targetGuild.guildId,
     action: 'settings_updated',
     actorId: adminId,
     actorUsername: adminName,
     summary: `Next confession number set to #${cleanNum} by @${adminName}`,
-    details: `Confession counter changed from #${prevState.nextConfessionNumber} to #${cleanNum}`,
+    details: `Confession counter changed from #${targetGuild.nextConfessionNumber} to #${cleanNum}`,
     createdAt: nowIso,
   };
+
+  const updatedGuildEntry: GuildConfigEntry = {
+    ...targetGuild,
+    nextConfessionNumber: cleanNum,
+  };
+  const nextState = commitGuildEntry(prevState, configs, updatedGuildEntry);
 
   return {
     ok: true,
     data: cleanNum,
     state: {
-      ...prevState,
-      nextConfessionNumber: cleanNum,
+      ...nextState,
       moderationLogs: [logEntry, ...prevState.moderationLogs],
     },
   };
 }
+
 

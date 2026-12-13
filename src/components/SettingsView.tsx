@@ -40,6 +40,25 @@ export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsVie
     setNextConfessionNumber(state.nextConfessionNumber);
   }, [state.nextConfessionNumber]);
 
+  useEffect(() => {
+    setSavedFeedback(false);
+    setGuildName(state.settings.guildName);
+    setModLogChannelName(state.settings.modLogChannelName);
+    setReviewMode(state.settings.reviewMode);
+    setNotifyUsersOfAuditLogs(state.settings.notifyUsersOfAuditLogs);
+    setAllowImages(state.settings.allowImages);
+    setAllowReplies(state.settings.allowReplies);
+    setAllowPolls(state.settings.allowPolls);
+    setCooldownSeconds(state.settings.cooldownSeconds);
+    setMaxConfessionLength(state.settings.maxConfessionLength);
+    setEmbedColor(state.settings.embedColor);
+    setRandomEmbedColors(state.settings.randomEmbedColors);
+    setFooterText(state.settings.footerText);
+    setAutoFlagText(state.settings.autoFlagKeywords.join(', '));
+    setAutoBlockText(state.settings.autoBlockKeywords.join(', '));
+    setChannels(state.settings.channels);
+  }, [state.settings]);
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -118,7 +137,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsVie
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Reset Seed Data
+              Reset Workspace
             </button>
             <button
               type="submit"
@@ -276,9 +295,11 @@ export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsVie
               className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
             />
             <div>
-              <div className="text-sm font-semibold text-slate-900">Allow Image Attachments</div>
+              <div className="text-sm font-semibold text-slate-900">
+                Allow Media Attachments (Images, Video, Audio)
+              </div>
               <div className="text-xs text-slate-500">
-                Support image URLs and Discord media uploads on confessions.
+                Support image, video, and audio URLs or Discord uploads on confessions.
               </div>
             </div>
           </label>
@@ -426,7 +447,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo }: SettingsVie
                       )
                     }
                   />
-                  Images
+                  Media
                 </label>
                 <label className="inline-flex items-center gap-1.5 text-slate-700">
                   <input

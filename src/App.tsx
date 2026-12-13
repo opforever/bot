@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Menu, MessageSquarePlus, ShieldCheck } from 'lucide-react';
 import { botApi } from './api/client';
-import type { BotRuntimeStatus, BotSettings, BotState } from './bot/types';
+import type { BotRuntimeStatus, BotSettings, BotState, PollVoteVisibility } from './bot/types';
 import { AuditFeedView } from './components/AuditFeedView';
 import { CommandsSetupView } from './components/CommandsSetupView';
 import { LandingView } from './components/LandingView';
@@ -89,14 +89,34 @@ export default function App() {
     loadState();
   }, [loadState]);
 
+  const activeGuildId = state ? state.activeGuildId || state.settings.guildId : '';
+  const guildConfigs =
+    state?.guildConfigs && state.guildConfigs.length > 0
+      ? state.guildConfigs
+      : state
+        ? [
+            {
+              guildId: state.settings.guildId,
+              guildName: state.settings.guildName,
+              nextConfessionNumber: state.nextConfessionNumber,
+              nextPollNumber: state.nextPollNumber,
+              settings: state.settings,
+            },
+          ]
+        : [];
+
   const adminId =
     state?.members.find((m) => m.role === 'admin')?.id || '104829103847120896';
 
   const pendingCount = state
-    ? state.confessions.filter((c) => c.status === 'pending').length
+    ? state.confessions.filter(
+        (c) => (c.guildId || activeGuildId) === activeGuildId && c.status === 'pending',
+      ).length
     : 0;
   const openReportsCount = state
-    ? state.reports.filter((r) => r.status === 'open').length
+    ? state.reports.filter(
+        (r) => (r.guildId || activeGuildId) === activeGuildId && r.status === 'open',
+      ).length
     : 0;
 
   if (loading) {
@@ -158,6 +178,18 @@ export default function App() {
         onSelectTab={setActiveTab}
         onReturnHome={() => setViewMode('landing')}
         guildName={state.settings.guildName}
+        activeGuildId={activeGuildId}
+        guildConfigs={guildConfigs}
+        onSelectGuild={async (guildId) => {
+          const res = await botApi.switchGuild(guildId);
+          setState(res.state);
+          showToast(`Switched active server to ${res.guild.guildName}.`);
+        }}
+        onAddGuild={async (guildName) => {
+          const res = await botApi.addGuild(guildName);
+          setState(res.state);
+          showToast(`Added server "${res.guild.guildName}".`);
+        }}
         pendingCount={pendingCount}
         openReportsCount={openReportsCount}
         runtime={runtime}
@@ -249,12 +281,12 @@ export default function App() {
                 showToast('Confession deleted.');
               }}
               onBanAuthor={async (memberId, reason) => {
-                const res = await botApi.banMember(memberId, adminId, reason);
+                const res = await botApi.banMember(memberId, adminId, reason, activeGuildId);
                 setState(res.state);
-                showToast('Member banned from submitting confessions.');
+                showToast('Member banned from submitting confessions in this server.');
               }}
               onRemoveMember={async (memberId, reason) => {
-                const res = await botApi.removeMember(memberId, adminId, reason);
+                const res = await botApi.removeMember(memberId, adminId, reason, activeGuildId);
                 setState(res.state);
                 showToast(res.discordNotice || 'Member removed from server.');
               }}
@@ -271,7 +303,12 @@ export default function App() {
                 showToast(res.discordNotice || `Review action "${decision}" applied.`);
               }}
               onToggleReviewMode={async (enabled) => {
-                const res = await botApi.updateSettings({ reviewMode: enabled }, adminId);
+                const res = await botApi.updateSettings(
+                  { reviewMode: enabled },
+                  adminId,
+                  undefined,
+                  activeGuildId,
+                );
                 setState(res.state);
                 showToast(`Review Mode ${enabled ? 'enabled' : 'disabled'}.`);
               }}
@@ -284,7 +321,7 @@ export default function App() {
               state={state}
               onSubmitConfession={async (payload) => {
                 try {
-                  const res = await botApi.submitConfession(payload);
+                  const res = await botApi.submitConfession({ ...payload, guildId: activeGuildId });
                   setState(res.state);
                   return { ok: true };
                 } catch (err) {
@@ -297,7 +334,10 @@ export default function App() {
               }}
               onSubmitReply={async (confessionId, authorId, content, options) => {
                 try {
-                  const res = await botApi.submitReply(confessionId, authorId, content, options);
+                  const res = await botApi.submitReply(confessionId, authorId, content, {
+                    ...options,
+                    guildId: activeGuildId,
+                  });
                   setState(res.state);
                   return { ok: true };
                 } catch (err) {
@@ -307,9 +347,21 @@ export default function App() {
                   };
                 }
               }}
-              onCreatePoll={async (payload) => {
+              onCreatePoll={async (payload: {
+                channelId: string;
+                question: string;
+                options: string[];
+                requireExplicitOptions?: boolean;
+                allowMultiple: boolean;
+                durationSeconds?: number;
+                durationLabel?: string;
+                voteVisibility?: PollVoteVisibility;
+                imageUrl?: string;
+                customColor?: string;
+                authorId: string;
+              }) => {
                 try {
-                  const res = await botApi.createPoll(payload);
+                  const res = await botApi.createPoll({ ...payload, guildId: activeGuildId });
                   setState(res.state);
                   return { ok: true };
                 } catch (err) {
@@ -323,9 +375,19 @@ export default function App() {
                 const res = await botApi.votePoll(pollId, userId, optionId);
                 setState(res.state);
               }}
+              onClosePoll={async (pollId, actorId) => {
+                const res = await botApi.closePoll(pollId, actorId);
+                setState(res.state);
+                showToast('Poll closed and results revealed.');
+              }}
               onFileReport={async (confessionId, reporterId, reason) => {
                 try {
-                  const res = await botApi.fileReport(confessionId, reporterId, reason);
+                  const res = await botApi.fileReport(
+                    confessionId,
+                    reporterId,
+                    reason,
+                    activeGuildId,
+                  );
                   setState(res.state);
                   return { ok: true };
                 } catch (err) {
@@ -348,22 +410,22 @@ export default function App() {
                 showToast('Report updated.');
               }}
               onBanMember={async (memberId, reason) => {
-                const res = await botApi.banMember(memberId, adminId, reason);
+                const res = await botApi.banMember(memberId, adminId, reason, activeGuildId);
                 setState(res.state);
-                showToast('Member banned from confessions.');
+                showToast('Member banned from confessions in this server.');
               }}
               onUnbanMember={async (memberId) => {
-                const res = await botApi.unbanMember(memberId, adminId);
+                const res = await botApi.unbanMember(memberId, adminId, activeGuildId);
                 setState(res.state);
                 showToast('Member confession permissions restored.');
               }}
               onRemoveMember={async (memberId, reason) => {
-                const res = await botApi.removeMember(memberId, adminId, reason);
+                const res = await botApi.removeMember(memberId, adminId, reason, activeGuildId);
                 setState(res.state);
                 showToast(res.discordNotice || 'Member removed from server.');
               }}
               onRestoreMember={async (memberId) => {
-                const res = await botApi.restoreMember(memberId, adminId);
+                const res = await botApi.restoreMember(memberId, adminId, activeGuildId);
                 setState(res.state);
                 showToast('Member restored in server directory.');
               }}
@@ -377,14 +439,19 @@ export default function App() {
                 partial: Partial<BotSettings>,
                 nextConfessionNumber?: number,
               ) => {
-                const res = await botApi.updateSettings(partial, adminId, nextConfessionNumber);
+                const res = await botApi.updateSettings(
+                  partial,
+                  adminId,
+                  nextConfessionNumber,
+                  activeGuildId,
+                );
                 setState(res.state);
                 showToast('Server settings saved.');
               }}
               onResetDemo={async () => {
                 const res = await botApi.resetDemo();
                 setState(res.state);
-                showToast('Demo seed data restored.');
+                showToast('Workspace reset to clean defaults.');
               }}
             />
           )}

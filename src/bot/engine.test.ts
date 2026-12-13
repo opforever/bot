@@ -1,10 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createInitialSeedState } from './seed';
+import { DEFAULT_SEED_GUILD_ID, DEFAULT_TEST_GUILD_ID, createInitialSeedState } from './seed';
+import type { BotState } from './types';
+import { classifyMediaKind, inferAttachmentFileName } from '../utils/media';
+import {
+  POLL_DURATION_PRESETS,
+  formatRemainingPollTime,
+  isPollExpired,
+  parseCustomPollDuration,
+  shouldRevealPollVotes,
+} from '../utils/poll';
 import {
   banMemberFromConfessions,
+  closeExpiredPolls,
+  closePoll,
   createPoll,
+  ensureGuildRegistered,
   fileReport,
+  getMemberGuildStatus,
   parseCustomEmbedColor,
   removeMemberFromServer,
   resolveReport,
@@ -12,18 +25,195 @@ import {
   setNextConfessionNumber,
   submitConfession,
   submitReply,
+  switchActiveGuild,
   updateSettings,
   votePoll,
 } from './engine';
 
+function createTestFixtureState(): BotState {
+  const base = createInitialSeedState();
+  const mainSettings = {
+    ...base.settings,
+    channels: [
+      {
+        id: 'ch-confessions',
+        name: '#confessions',
+        topic: 'Anonymous confessions.',
+        allowImages: true,
+        allowReplies: true,
+      },
+      {
+        id: 'ch-venting',
+        name: '#venting',
+        topic: 'Venting channel.',
+        allowImages: true,
+        allowReplies: true,
+      },
+    ],
+  };
+
+  return {
+    ...base,
+    nextConfessionNumber: 107,
+    settings: mainSettings,
+    guildConfigs: (base.guildConfigs || []).map((cfg) =>
+      cfg.guildId === DEFAULT_SEED_GUILD_ID
+        ? { ...cfg, nextConfessionNumber: 107, settings: mainSettings }
+        : cfg,
+    ),
+    members: [
+      {
+        id: 'admin-1',
+        username: 'admin_user',
+        displayName: 'Admin User',
+        avatarUrl: '',
+        joinedAt: '2024-01-01T00:00:00.000Z',
+        accountCreatedAt: '2020-01-01T00:00:00.000Z',
+        role: 'admin',
+        confessionBanned: false,
+        removedFromServer: false,
+        warningCount: 0,
+      },
+      {
+        id: 'member-1',
+        username: 'member_one',
+        displayName: 'Member One',
+        avatarUrl: '',
+        joinedAt: '2024-04-20T16:30:00.000Z',
+        accountCreatedAt: '2021-01-09T12:40:00.000Z',
+        role: 'member',
+        confessionBanned: false,
+        removedFromServer: false,
+        warningCount: 0,
+      },
+      {
+        id: 'member-2',
+        username: 'member_two',
+        displayName: 'Member Two',
+        avatarUrl: '',
+        joinedAt: '2024-09-02T19:12:00.000Z',
+        accountCreatedAt: '2020-11-22T04:05:00.000Z',
+        role: 'member',
+        confessionBanned: false,
+        removedFromServer: false,
+        warningCount: 0,
+      },
+      {
+        id: 'mod-1',
+        username: 'mod_user',
+        displayName: 'Mod User',
+        avatarUrl: '',
+        joinedAt: '2025-01-11T14:05:00.000Z',
+        accountCreatedAt: '2022-03-17T21:50:00.000Z',
+        role: 'moderator',
+        confessionBanned: false,
+        removedFromServer: false,
+        warningCount: 0,
+      },
+      {
+        id: 'member-3',
+        username: 'offender_user',
+        displayName: 'Offender User',
+        avatarUrl: '',
+        joinedAt: '2026-11-28T03:45:00.000Z',
+        accountCreatedAt: '2026-11-20T01:10:00.000Z',
+        role: 'member',
+        confessionBanned: false,
+        removedFromServer: false,
+        warningCount: 2,
+      },
+    ],
+    confessions: [
+      {
+        id: 'conf-106',
+        number: 106,
+        guildId: DEFAULT_SEED_GUILD_ID,
+        channelId: 'ch-confessions',
+        channelName: '#confessions',
+        content: 'Pending confession awaiting staff review.',
+        authorId: 'member-3',
+        authorUsername: 'offender_user',
+        authorDisplayName: 'Offender User',
+        authorAvatarUrl: '',
+        authorAccountCreatedAt: '2026-11-20T01:10:00.000Z',
+        authorJoinedAt: '2026-11-28T03:45:00.000Z',
+        status: 'pending',
+        flaggedKeywords: ['leak'],
+        createdAt: '2026-12-11T10:12:00.000Z',
+        embedColor: '#E91E63',
+        repliesCount: 0,
+        source: 'discord',
+      },
+      {
+        id: 'conf-105',
+        number: 105,
+        guildId: DEFAULT_SEED_GUILD_ID,
+        channelId: 'ch-confessions',
+        channelName: '#confessions',
+        content: 'Published confession for testing reports.',
+        authorId: 'member-3',
+        authorUsername: 'offender_user',
+        authorDisplayName: 'Offender User',
+        authorAvatarUrl: '',
+        authorAccountCreatedAt: '2026-11-20T01:10:00.000Z',
+        authorJoinedAt: '2026-11-28T03:45:00.000Z',
+        status: 'published',
+        flaggedKeywords: [],
+        createdAt: '2026-12-11T09:44:00.000Z',
+        publishedAt: '2026-12-11T09:44:00.000Z',
+        embedColor: '#EAB308',
+        repliesCount: 1,
+        source: 'discord',
+      },
+      {
+        id: 'conf-104',
+        number: 104,
+        guildId: DEFAULT_SEED_GUILD_ID,
+        channelId: 'ch-confessions',
+        channelName: '#confessions',
+        content: 'Published confession for testing replies.',
+        authorId: 'member-1',
+        authorUsername: 'member_one',
+        authorDisplayName: 'Member One',
+        authorAvatarUrl: '',
+        authorAccountCreatedAt: '2021-01-09T12:40:00.000Z',
+        authorJoinedAt: '2024-04-20T16:30:00.000Z',
+        status: 'published',
+        flaggedKeywords: [],
+        createdAt: '2026-12-11T08:50:00.000Z',
+        publishedAt: '2026-12-11T08:50:00.000Z',
+        embedColor: '#65A30D',
+        repliesCount: 1,
+        source: 'discord',
+      },
+    ],
+  };
+}
+
+test('initial state has zero fake sample users, confessions, polls, reports, or logs and filters off by default', () => {
+  const clean = createInitialSeedState();
+  assert.equal(clean.confessions.length, 0);
+  assert.equal(clean.replies.length, 0);
+  assert.equal(clean.polls.length, 0);
+  assert.equal(clean.reports.length, 0);
+  assert.equal(clean.moderationLogs.length, 0);
+  assert.equal(clean.nextConfessionNumber, 1);
+  assert.equal(clean.nextPollNumber, 1);
+  assert.equal(clean.members.some((m) => /maya|kyle|zoe|vex|elena/i.test(m.displayName)), false);
+  assert.equal(clean.settings.reviewMode, false);
+  assert.equal(clean.settings.cooldownSeconds, 0);
+  assert.deepEqual(clean.settings.autoFlagKeywords, []);
+  assert.deepEqual(clean.settings.autoBlockKeywords, []);
+});
+
 test('submitting a confession unmasks author metadata for admins and respects review mode', () => {
-  let state = createInitialSeedState();
-  state = updateSettings(state, { reviewMode: false, cooldownSeconds: 0 }, '104829103847120896').state;
+  let state = createTestFixtureState();
+  state = updateSettings(state, { reviewMode: false, cooldownSeconds: 0 }, 'admin-1').state;
 
   const res = submitConfession(
     state,
     {
-      authorId: '339184720194857210',
+      authorId: 'member-1',
       channelId: 'ch-confessions',
       content: 'I broke the staging database right before demo.',
     },
@@ -33,15 +223,15 @@ test('submitting a confession unmasks author metadata for admins and respects re
   assert.equal(res.ok, true);
   assert.equal(res.data?.number, 107);
   assert.equal(res.data?.status, 'published');
-  assert.equal(res.data?.authorUsername, 'maya_chen');
-  assert.equal(res.data?.authorId, '339184720194857210');
+  assert.equal(res.data?.authorUsername, 'member_one');
+  assert.equal(res.data?.authorId, 'member-1');
 
   // Enable review mode -> next confession enters pending queue
-  state = updateSettings(res.state, { reviewMode: true }, '104829103847120896').state;
+  state = updateSettings(res.state, { reviewMode: true }, 'admin-1').state;
   const queued = submitConfession(
     state,
     {
-      authorId: '482019384756102944',
+      authorId: 'member-2',
       channelId: 'ch-confessions',
       content: 'Needs staff review first.',
     },
@@ -50,20 +240,20 @@ test('submitting a confession unmasks author metadata for admins and respects re
 
   assert.equal(queued.ok, true);
   assert.equal(queued.data?.status, 'pending');
-  assert.equal(queued.data?.authorUsername, 'kyle_dev');
+  assert.equal(queued.data?.authorUsername, 'member_two');
 });
 
 test('auto-block keywords reject submission and log unmasked offender', () => {
   const state = updateSettings(
-    createInitialSeedState(),
+    createTestFixtureState(),
     { autoBlockKeywords: ['spamlink'], cooldownSeconds: 0 },
-    '104829103847120896',
+    'admin-1',
   ).state;
 
   const blocked = submitConfession(
     state,
     {
-      authorId: '774920183746501928',
+      authorId: 'member-3',
       channelId: 'ch-confessions',
       content: 'Check out this spamlink now!',
     },
@@ -73,17 +263,17 @@ test('auto-block keywords reject submission and log unmasked offender', () => {
   assert.equal(blocked.ok, false);
   assert.equal(blocked.code, 'BLOCKED_WORD');
   assert.equal(blocked.state.moderationLogs[0].action, 'auto_blocked');
-  assert.equal(blocked.state.moderationLogs[0].targetUsername, 'vex_throwaway');
+  assert.equal(blocked.state.moderationLogs[0].targetUsername, 'offender_user');
 });
 
 test('review reject_remove bans and removes member from server and blocks future posts', () => {
-  const state = createInitialSeedState();
+  const state = createTestFixtureState();
   const res = reviewConfession(
     state,
     {
       confessionId: 'conf-106',
       decision: 'reject_remove',
-      adminId: '104829103847120896',
+      adminId: 'admin-1',
       note: 'Repeated harassment and leak threats',
     },
     '2026-12-11T12:15:00.000Z',
@@ -92,14 +282,14 @@ test('review reject_remove bans and removes member from server and blocks future
   assert.equal(res.ok, true);
   assert.equal(res.data?.status, 'rejected');
 
-  const member = res.state.members.find((m) => m.id === '774920183746501928');
+  const member = res.state.members.find((m) => m.id === 'member-3');
   assert.equal(member?.confessionBanned, true);
   assert.equal(member?.removedFromServer, true);
 
   const attempt = submitConfession(
     res.state,
     {
-      authorId: '774920183746501928',
+      authorId: 'member-3',
       channelId: 'ch-confessions',
       content: 'Trying again',
     },
@@ -110,13 +300,13 @@ test('review reject_remove bans and removes member from server and blocks future
 });
 
 test('anonymous replies, polls, and report resolution work end-to-end', () => {
-  let state = createInitialSeedState();
+  let state = createTestFixtureState();
 
   const replyRes = submitReply(
     state,
     {
       confessionId: 'conf-104',
-      authorId: '591028374651920384',
+      authorId: 'mod-1',
       content: 'I can adjust the bot volume tonight.',
     },
     '2026-12-11T12:30:00.000Z',
@@ -132,7 +322,7 @@ test('anonymous replies, polls, and report resolution work end-to-end', () => {
       channelId: 'ch-confessions',
       question: 'Best game night?',
       options: ['Friday', 'Saturday'],
-      authorId: '339184720194857210',
+      authorId: 'member-1',
     },
     '2026-12-11T12:35:00.000Z',
   );
@@ -143,32 +333,32 @@ test('anonymous replies, polls, and report resolution work end-to-end', () => {
     state,
     {
       pollId: pollRes.data!.id,
-      userId: '482019384756102944',
+      userId: 'member-2',
       optionId: pollRes.data!.options[0].id,
     },
     '2026-12-11T12:36:00.000Z',
   );
   assert.equal(voteRes.ok, true);
   assert.equal(voteRes.data?.options[0].votes, 1);
-  assert.equal(voteRes.data?.voterRecords[0].username, 'kyle_dev');
+  assert.equal(voteRes.data?.voterRecords[0].username, 'member_two');
 
   const repRes = fileReport(
     voteRes.state,
-    { confessionId: 'conf-105', reporterId: '482019384756102944', reason: 'Spam behavior' },
+    { confessionId: 'conf-105', reporterId: 'member-2', reason: 'Spam behavior' },
     '2026-12-11T12:40:00.000Z',
   );
   assert.equal(repRes.ok, true);
 
   const banRes = banMemberFromConfessions(
     repRes.state,
-    { targetUserId: '774920183746501928', adminId: '104829103847120896', reason: 'Abuse' },
+    { targetUserId: 'member-3', adminId: 'admin-1', reason: 'Abuse' },
     '2026-12-11T12:42:00.000Z',
   );
   assert.equal(banRes.ok, true);
 
   const resolved = resolveReport(
     banRes.state,
-    { reportId: repRes.data!.id, action: 'remove_member', adminId: '104829103847120896' },
+    { reportId: repRes.data!.id, action: 'remove_member', adminId: 'admin-1' },
     '2026-12-11T12:45:00.000Z',
   );
   assert.equal(resolved.ok, true);
@@ -176,7 +366,7 @@ test('anonymous replies, polls, and report resolution work end-to-end', () => {
 
   const removed = removeMemberFromServer(
     resolved.state,
-    { targetUserId: '482019384756102944', adminId: '104829103847120896', reason: 'Test' },
+    { targetUserId: 'member-2', adminId: 'admin-1', reason: 'Test' },
     '2026-12-11T12:46:00.000Z',
   );
   assert.equal(removed.ok, true);
@@ -188,17 +378,17 @@ test('custom embed colors, rotating colors, default Yes/No polls, thread-only re
   assert.equal(parseCustomEmbedColor('red'), '#EF4444');
   assert.equal(parseCustomEmbedColor('not-a-color'), undefined);
 
-  let state = createInitialSeedState();
+  let state = createTestFixtureState();
   state = updateSettings(
     state,
     { cooldownSeconds: 0, randomEmbedColors: true, embedColor: '#5865F2' },
-    '104829103847120896',
+    'admin-1',
   ).state;
 
   const first = submitConfession(
     state,
     {
-      authorId: '339184720194857210',
+      authorId: 'member-1',
       channelId: 'ch-confessions',
       content: 'First rotating color confession',
     },
@@ -209,7 +399,7 @@ test('custom embed colors, rotating colors, default Yes/No polls, thread-only re
   const second = submitConfession(
     first.state,
     {
-      authorId: '482019384756102944',
+      authorId: 'member-2',
       channelId: 'ch-confessions',
       content: 'Second rotating color confession',
     },
@@ -221,7 +411,7 @@ test('custom embed colors, rotating colors, default Yes/No polls, thread-only re
   const customOverride = submitConfession(
     second.state,
     {
-      authorId: '591028374651920384',
+      authorId: 'mod-1',
       channelId: 'ch-confessions',
       content: 'Custom red confession',
       customColor: 'red',
@@ -234,12 +424,12 @@ test('custom embed colors, rotating colors, default Yes/No polls, thread-only re
   const fixedModeState = updateSettings(
     customOverride.state,
     { randomEmbedColors: false, embedColor: '#059669' },
-    '104829103847120896',
+    'admin-1',
   ).state;
   const fixedConf = submitConfession(
     fixedModeState,
     {
-      authorId: '339184720194857210',
+      authorId: 'member-1',
       channelId: 'ch-confessions',
       content: 'Fixed green confession',
     },
@@ -255,7 +445,7 @@ test('custom embed colors, rotating colors, default Yes/No polls, thread-only re
       question: 'Should we host Friday movie night?',
       options: [],
       customColor: 'ff00aa',
-      authorId: '339184720194857210',
+      authorId: 'member-1',
     },
     '2026-12-11T13:04:00.000Z',
   );
@@ -270,7 +460,7 @@ test('custom embed colors, rotating colors, default Yes/No polls, thread-only re
     yesNoPoll.state,
     {
       confessionId: 'conf-104',
-      authorId: '591028374651920384',
+      authorId: 'mod-1',
       content: 'Replying inside the confession thread!',
       delivery: 'dm',
       customColor: 'purple',
@@ -281,17 +471,17 @@ test('custom embed colors, rotating colors, default Yes/No polls, thread-only re
   assert.equal(threadReply.data?.delivery, 'public');
   assert.equal(threadReply.data?.embedColor, '#7C3AED');
 
-  const invalidNumber = setNextConfessionNumber(threadReply.state, 0, '104829103847120896');
+  const invalidNumber = setNextConfessionNumber(threadReply.state, 0, 'admin-1');
   assert.equal(invalidNumber.ok, false);
 
-  const renumbered = setNextConfessionNumber(threadReply.state, 1232, '104829103847120896', '2026-12-11T13:06:00.000Z');
+  const renumbered = setNextConfessionNumber(threadReply.state, 1232, 'admin-1', '2026-12-11T13:06:00.000Z');
   assert.equal(renumbered.ok, true);
   assert.equal(renumbered.state.nextConfessionNumber, 1232);
 
   const conf1232 = submitConfession(
     renumbered.state,
     {
-      authorId: '339184720194857210',
+      authorId: 'member-1',
       channelId: 'ch-confessions',
       content: 'Should be #1232',
     },
@@ -303,7 +493,7 @@ test('custom embed colors, rotating colors, default Yes/No polls, thread-only re
   const conf1233 = submitConfession(
     conf1232.state,
     {
-      authorId: '482019384756102944',
+      authorId: 'member-2',
       channelId: 'ch-confessions',
       content: 'Should be #1233',
     },
@@ -311,4 +501,324 @@ test('custom embed colors, rotating colors, default Yes/No polls, thread-only re
   );
   assert.equal(conf1233.ok, true);
   assert.equal(conf1233.data?.number, 1233);
+});
+
+test('default settings keep word filters, cooldown, and review mode off so members can post freely', () => {
+  const state = createTestFixtureState();
+  assert.equal(state.settings.reviewMode, false);
+  assert.equal(state.settings.cooldownSeconds, 0);
+  assert.deepEqual(state.settings.autoFlagKeywords, []);
+  assert.deepEqual(state.settings.autoBlockKeywords, []);
+  assert.equal(
+    state.settings.channels.every((ch) => ch.allowImages === true),
+    true,
+  );
+
+  // Words that were previously filtered should now publish immediately by default
+  const first = submitConfession(
+    state,
+    {
+      authorId: 'member-1',
+      channelId: 'ch-venting',
+      content: 'Unfiltered test leak discord.gg/scam free-nitro-claim',
+    },
+    '2026-12-11T14:00:00.000Z',
+  );
+  assert.equal(first.ok, true);
+  assert.equal(first.data?.status, 'published');
+  assert.deepEqual(first.data?.flaggedKeywords, []);
+
+  // Immediate follow-up without waiting has no cooldown rejection
+  const second = submitConfession(
+    first.state,
+    {
+      authorId: 'member-1',
+      channelId: 'ch-venting',
+      content: 'Second rapid message right after.',
+    },
+    '2026-12-11T14:00:01.000Z',
+  );
+  assert.equal(second.ok, true);
+});
+
+test('media classifier and attachment-only video/audio confessions and replies work', () => {
+  assert.equal(classifyMediaKind('https://cdn.example.com/clip.mp4?token=123'), 'video');
+  assert.equal(classifyMediaKind('https://cdn.example.com/voice.mp3'), 'audio');
+  assert.equal(classifyMediaKind('https://cdn.example.com/pic.webp'), 'image');
+  assert.equal(classifyMediaKind('https://cdn.example.com/doc.pdf'), 'file');
+  assert.equal(
+    classifyMediaKind('https://cdn.example.com/media/abc', 'video/quicktime', 'clip.mov'),
+    'video',
+  );
+  assert.equal(
+    inferAttachmentFileName('https://cdn.example.com/voice.ogg?v=2', undefined, 'audio'),
+    'voice.ogg',
+  );
+
+  const state = createTestFixtureState();
+
+  // Video-only confession succeeds and preserves attachment metadata
+  const videoConf = submitConfession(
+    state,
+    {
+      authorId: 'member-1',
+      channelId: 'ch-confessions',
+      content: '',
+      imageUrl: 'https://cdn.example.com/funny-clip.mp4',
+      attachmentName: 'funny-clip.mp4',
+      attachmentContentType: 'video/mp4',
+    },
+    '2026-12-11T15:00:00.000Z',
+  );
+  assert.equal(videoConf.ok, true);
+  assert.equal(videoConf.data?.attachmentName, 'funny-clip.mp4');
+  assert.equal(videoConf.data?.attachmentContentType, 'video/mp4');
+
+  // Audio-only reply succeeds
+  const audioReply = submitReply(
+    videoConf.state,
+    {
+      confessionId: videoConf.data!.id,
+      authorId: 'member-2',
+      content: '',
+      imageUrl: 'https://cdn.example.com/voice-note.mp3',
+      attachmentName: 'voice-note.mp3',
+      attachmentContentType: 'audio/mpeg',
+    },
+    '2026-12-11T15:01:00.000Z',
+  );
+  assert.equal(audioReply.ok, true);
+  assert.equal(audioReply.data?.attachmentName, 'voice-note.mp3');
+
+  // Poll with video attachment succeeds
+  const mediaPoll = createPoll(
+    audioReply.state,
+    {
+      channelId: 'ch-confessions',
+      question: 'Rate this audio clip',
+      options: [],
+      imageUrl: 'https://cdn.example.com/poll-track.ogg',
+      attachmentName: 'poll-track.ogg',
+      attachmentContentType: 'audio/ogg',
+      authorId: 'member-1',
+    },
+    '2026-12-11T15:01:30.000Z',
+  );
+  assert.equal(mediaPoll.ok, true);
+  assert.equal(mediaPoll.data?.attachmentName, 'poll-track.ogg');
+  assert.equal(mediaPoll.data?.attachmentContentType, 'audio/ogg');
+
+  // Empty confession with no attachment still fails
+  const emptyFail = submitConfession(
+    mediaPoll.state,
+    {
+      authorId: 'member-1',
+      channelId: 'ch-confessions',
+      content: '   ',
+    },
+    '2026-12-11T15:02:00.000Z',
+  );
+  assert.equal(emptyFail.ok, false);
+  assert.equal(emptyFail.code, 'VALIDATION');
+});
+
+test('poll durations, custom parser, 2+ explicit options, vote visibility reveal-at-end, and expiry work', () => {
+  // All requested presets exist: 5, 10, 20, 30, 40, 50, 60m, 1h, 2h, 6h, 1d, 3d, 7d
+  const expectedKeys = ['5m', '10m', '20m', '30m', '40m', '50m', '60m', '1h', '2h', '6h', '1d', '3d', '7d'];
+  assert.deepEqual(
+    POLL_DURATION_PRESETS.map((p) => p.key),
+    expectedKeys,
+  );
+
+  // Custom duration parser
+  assert.equal(parseCustomPollDuration('45m').seconds, 45 * 60);
+  assert.equal(parseCustomPollDuration('1.5h').seconds, 90 * 60);
+  assert.equal(parseCustomPollDuration('2d').seconds, 2 * 86400);
+  assert.equal(parseCustomPollDuration('90').seconds, 90 * 60);
+  assert.equal(parseCustomPollDuration('0m').ok, false);
+  assert.equal(parseCustomPollDuration('45d').ok, false);
+  assert.equal(parseCustomPollDuration('banana').ok, false);
+
+  const state = createTestFixtureState();
+
+  // Explicit 2-step builder requires at least 2 options
+  const tooFew = createPoll(
+    state,
+    {
+      channelId: 'ch-confessions',
+      question: 'Who is better',
+      options: ['Only One'],
+      requireExplicitOptions: true,
+      authorId: 'member-1',
+    },
+    '2026-12-12T10:00:00.000Z',
+  );
+  assert.equal(tooFew.ok, false);
+  assert.equal(tooFew.code, 'VALIDATION');
+
+  // Supports >4 options (e.g. 6 options) up to 10, and hides votes when voteVisibility === 'at_end'
+  const hiddenPollRes = createPoll(
+    state,
+    {
+      channelId: 'ch-confessions',
+      question: 'Best weekend hangout?',
+      options: ['Arcade', 'Bowling', 'Movies', 'Picnic', 'Karaoke', 'Board Games'],
+      requireExplicitOptions: true,
+      durationSeconds: 300,
+      durationLabel: '5 minutes',
+      voteVisibility: 'at_end',
+      authorId: 'member-1',
+    },
+    '2026-12-12T10:00:00.000Z',
+  );
+  assert.equal(hiddenPollRes.ok, true);
+  assert.equal(hiddenPollRes.data?.options.length, 6);
+  assert.equal(hiddenPollRes.data?.voteVisibility, 'at_end');
+  assert.equal(hiddenPollRes.data?.endsAt, '2026-12-12T10:05:00.000Z');
+  assert.equal(
+    shouldRevealPollVotes(hiddenPollRes.data!, Date.parse('2026-12-12T10:02:00.000Z')),
+    false,
+  );
+  assert.equal(
+    formatRemainingPollTime(hiddenPollRes.data!.endsAt, Date.parse('2026-12-12T10:02:00.000Z')),
+    'Ends in 3m',
+  );
+
+  // Vote while active succeeds
+  const voteRes = votePoll(
+    hiddenPollRes.state,
+    {
+      pollId: hiddenPollRes.data!.id,
+      userId: 'member-2',
+      optionId: hiddenPollRes.data!.options[2].id,
+    },
+    '2026-12-12T10:02:30.000Z',
+  );
+  assert.equal(voteRes.ok, true);
+  assert.equal(voteRes.data?.options[2].votes, 1);
+  // Still hidden before end
+  assert.equal(
+    shouldRevealPollVotes(voteRes.data!, Date.parse('2026-12-12T10:02:30.000Z')),
+    false,
+  );
+
+  // Auto-expiration marks poll closed and reveals votes
+  const expiredCheck = closeExpiredPolls(voteRes.state, '2026-12-12T10:06:00.000Z');
+  assert.equal(expiredCheck.closedPolls.length, 1);
+  const closedPollObj = expiredCheck.closedPolls[0];
+  assert.equal(closedPollObj.status, 'closed');
+  assert.equal(isPollExpired(closedPollObj, Date.parse('2026-12-12T10:06:00.000Z')), true);
+  assert.equal(shouldRevealPollVotes(closedPollObj, Date.parse('2026-12-12T10:06:00.000Z')), true);
+
+  // Voting after poll ends is rejected
+  const lateVote = votePoll(
+    expiredCheck.state,
+    {
+      pollId: closedPollObj.id,
+      userId: 'mod-1',
+      optionId: closedPollObj.options[0].id,
+    },
+    '2026-12-12T10:06:05.000Z',
+  );
+  assert.equal(lateVote.ok, false);
+  assert.equal(lateVote.code, 'VALIDATION');
+
+  // Early manual close on an 'at_end' poll reveals votes
+  const manualPollRes = createPoll(
+    expiredCheck.state,
+    {
+      channelId: 'ch-confessions',
+      question: 'Reveal immediately when closed early',
+      options: ['Husson', 'Ahmed'],
+      requireExplicitOptions: true,
+      durationSeconds: 86400,
+      voteVisibility: 'at_end',
+      authorId: 'member-1',
+    },
+    '2026-12-12T11:00:00.000Z',
+  );
+  assert.equal(manualPollRes.ok, true);
+  assert.equal(shouldRevealPollVotes(manualPollRes.data!, Date.parse('2026-12-12T11:01:00.000Z')), false);
+
+  const closedEarly = closePoll(
+    manualPollRes.state,
+    { pollId: manualPollRes.data!.id, actorId: 'admin-1' },
+    '2026-12-12T11:02:00.000Z',
+  );
+  assert.equal(closedEarly.ok, true);
+  assert.equal(closedEarly.data?.status, 'closed');
+  assert.equal(shouldRevealPollVotes(closedEarly.data!, Date.parse('2026-12-12T11:02:00.000Z')), true);
+});
+
+test('multi-server (2+ Discord servers) workspaces isolate settings, numbering, channels, and bans', () => {
+  let state = createTestFixtureState();
+  assert.equal((state.guildConfigs || []).length >= 2, true);
+  assert.equal(state.activeGuildId, DEFAULT_SEED_GUILD_ID);
+
+  // Switch to Server 2 (Test Server)
+  const switched2 = switchActiveGuild(state, DEFAULT_TEST_GUILD_ID);
+  assert.equal(switched2.ok, true);
+  state = switched2.state;
+  assert.equal(state.activeGuildId, DEFAULT_TEST_GUILD_ID);
+  assert.equal(state.settings.guildId, DEFAULT_TEST_GUILD_ID);
+  assert.equal(state.nextConfessionNumber, 1);
+  assert.equal(state.settings.reviewMode, false);
+  assert.deepEqual(state.settings.autoFlagKeywords, []);
+
+  // Submit confession to Test Server -> gets #1 without advancing Main Server (#107)
+  const testChanId = state.settings.channels[0].id;
+  const sub2 = submitConfession(
+    state,
+    {
+      guildId: DEFAULT_TEST_GUILD_ID,
+      authorId: 'member-1',
+      channelId: testChanId,
+      content: 'Testing poll & confession isolation in server 2',
+    },
+    '2026-12-12T12:00:00.000Z',
+  );
+  assert.equal(sub2.ok, true);
+  assert.equal(sub2.data?.guildId, DEFAULT_TEST_GUILD_ID);
+  assert.equal(sub2.data?.number, 1);
+
+  // Ban @member_one in Server 2 ONLY -> still allowed in Server 1!
+  const banIn2 = banMemberFromConfessions(
+    sub2.state,
+    {
+      guildId: DEFAULT_TEST_GUILD_ID,
+      targetUserId: 'member-1',
+      adminId: 'admin-1',
+      reason: 'Sandbox test ban',
+    },
+    '2026-12-12T12:01:00.000Z',
+  );
+  assert.equal(banIn2.ok, true);
+  const m1 = banIn2.state.members.find((m) => m.id === 'member-1')!;
+  assert.equal(getMemberGuildStatus(m1, DEFAULT_TEST_GUILD_ID).confessionBanned, true);
+  assert.equal(getMemberGuildStatus(m1, DEFAULT_SEED_GUILD_ID).confessionBanned, false);
+
+  // Register a 3rd server dynamically
+  const reg3 = ensureGuildRegistered(banIn2.state, {
+    guildId: '777000111222333444',
+    guildName: 'Third Live Guild',
+  });
+  assert.equal(reg3.created, true);
+  assert.equal(reg3.state.guildConfigs?.length, 3);
+
+  // Posting in Server 1 still works for @member_one and starts at #107
+  const backTo1 = switchActiveGuild(reg3.state, DEFAULT_SEED_GUILD_ID);
+  assert.equal(backTo1.ok, true);
+  assert.equal(backTo1.state.nextConfessionNumber, 107);
+  const sub1 = submitConfession(
+    backTo1.state,
+    {
+      guildId: DEFAULT_SEED_GUILD_ID,
+      authorId: 'member-1',
+      channelId: 'ch-confessions',
+      content: 'Main server still works independently!',
+    },
+    '2026-12-12T12:05:00.000Z',
+  );
+  assert.equal(sub1.ok, true);
+  assert.equal(sub1.data?.number, 107);
 });

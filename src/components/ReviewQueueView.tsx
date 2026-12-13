@@ -3,6 +3,7 @@ import { AlertTriangle, Check, ShieldBan, UserX, X } from 'lucide-react';
 import type { BotState } from '../bot/types';
 import { formatAccountAgeDays, formatShortTimestamp } from '../utils/formatters';
 import { Avatar } from './Avatar';
+import { MediaAttachment } from './MediaAttachment';
 
 interface ReviewQueueViewProps {
   state: BotState;
@@ -24,7 +25,10 @@ export function ReviewQueueView({
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const pendingConfessions = state.confessions.filter((c) => c.status === 'pending');
+  const activeGuildId = state.activeGuildId || state.settings.guildId;
+  const pendingConfessions = state.confessions.filter(
+    (c) => (c.guildId || activeGuildId) === activeGuildId && c.status === 'pending',
+  );
 
   const handleAction = async (
     id: string,
@@ -121,9 +125,25 @@ export function ReviewQueueView({
                   </div>
                 )}
 
-                <p className="text-sm text-slate-900 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-4">
-                  {conf.content}
-                </p>
+                {conf.content.trim() ? (
+                  <p className="text-sm text-slate-900 leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-4 whitespace-pre-wrap break-words">
+                    {conf.content}
+                  </p>
+                ) : (
+                  <p className="text-xs italic text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    [Media attachment only]
+                  </p>
+                )}
+
+                {conf.imageUrl && (
+                  <MediaAttachment
+                    url={conf.imageUrl}
+                    fileName={conf.attachmentName}
+                    contentType={conf.attachmentContentType}
+                    alt={`Attachment for confession #${conf.number}`}
+                    variant="light"
+                  />
+                )}
 
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-1">
                   <div className="flex-1">
