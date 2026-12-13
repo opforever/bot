@@ -174,3 +174,11 @@ alter table public.veilguard_replies enable row level security;
 alter table public.veilguard_polls enable row level security;
 alter table public.veilguard_reports enable row level security;
 alter table public.veilguard_moderation_logs enable row level security;
+
+-- Private storage bucket for permanent media mirroring (images, videos, audio).
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('veilguard-media', 'veilguard-media', false, 52428800)
+on conflict (id) do update
+set public = false,
+    file_size_limit = 52428800;
+

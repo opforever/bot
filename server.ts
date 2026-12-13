@@ -29,6 +29,7 @@ import {
   votePoll,
 } from './src/bot/engine';
 import { createInitialSeedState } from './src/bot/seed';
+import { createMediaProxyHandler } from './src/bot/mediaProxy';
 import {
   SupabaseStore,
   getSupabaseConfigFromEnv,
@@ -92,6 +93,15 @@ async function bootstrap() {
   let state: BotState = hydrated.state;
   activeStorageMode = hydrated.storageMode;
 
+  if (supabaseStore && activeStorageMode === 'supabase') {
+    const bucketRes = await supabaseStore.ensureMediaBucket();
+    if (bucketRes.ok) {
+      console.log(`[Supabase Storage] Private bucket "${supabaseStore.getStorageBucket()}" ready.`);
+    } else {
+      console.warn(`[Supabase Storage] Bucket check warning: ${bucketRes.error}`);
+    }
+  }
+
   const updateState = (next: BotState, options?: { forceFullSync?: boolean }) => {
     state = next;
     savePersistedState(state);
@@ -105,6 +115,20 @@ async function bootstrap() {
   const discordBot = await startDiscordBot({
     getState: () => state,
     setState: updateState,
+    mirrorMedia:
+      supabaseStore && activeStorageMode === 'supabase'
+        ? async (params) => {
+            const res = await supabaseStore!.mirrorRemoteMediaToStorage(params);
+            if (!res.ok) {
+              console.warn(`[Supabase Storage] Media mirror skipped: ${res.error}`);
+              return null;
+            }
+            console.log(
+              `[Supabase Storage] Mirrored ${params.category}/${params.itemId} (${res.sizeBytes} bytes) -> ${res.proxyUrl}`,
+            );
+            return res.proxyUrl;
+          }
+        : undefined,
   });
 
   const syncPollExpirations = async () => {
@@ -129,6 +153,14 @@ async function bootstrap() {
     const gatewayStalled = tokenConfigured && !runtime.discordConnected && process.uptime() > 90;
     res.status(gatewayStalled ? 503 : 200).json({ ok: !gatewayStalled, runtime });
   });
+
+  app.get(
+    '/api/media/storage/*',
+    createMediaProxyHandler({
+      getSupabaseStore: () => supabaseStore,
+      getStorageMode: () => activeStorageMode,
+    }),
+  );
 
   app.get('/api/state', async (_req, res) => {
     await syncPollExpirations();

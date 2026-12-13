@@ -292,13 +292,13 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
 
   return (
     <form onSubmit={handleSave} className="space-y-6 max-w-4xl">
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+      <div className="bg-[#131722] border border-slate-800 rounded-xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-base font-bold text-slate-100">
               Moderation & Audit Configuration (All Features Free)
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-400 mt-0.5">
               Every capability—unlimited channels, custom embeds, author audit logs, review queues, and filters—is unlocked with no paywall.
             </p>
           </div>
@@ -306,7 +306,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
             <button
               type="button"
               onClick={onResetDemo}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800 border border-slate-700 hover:bg-slate-700 rounded-lg whitespace-nowrap"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               Reset Workspace
@@ -314,7 +314,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg whitespace-nowrap disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#5865F2] hover:bg-[#4752C4] rounded-lg whitespace-nowrap disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" />
               {saving ? 'Saving...' : 'Save Settings'}
@@ -325,7 +325,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
         {savedFeedback && (
           <div
             role="status"
-            className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5"
+            className="text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3.5 py-2.5"
           >
             Settings saved and synchronized with the bot engine.
           </div>
@@ -333,7 +333,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="space-y-1.5">
-            <label htmlFor="guild-name-input" className="text-xs font-semibold text-slate-700">
+            <label htmlFor="guild-name-input" className="text-xs font-semibold text-slate-300">
               Server Name
             </label>
             <input
@@ -341,19 +341,19 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
               type="text"
               value={guildName}
               onChange={(e) => setGuildName(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3 py-2 text-sm bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
             />
           </div>
 
           <div className="space-y-1.5 flex flex-col justify-end">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-700">Discord Channel Sync</span>
-              <span className="text-[11px] font-mono text-slate-500">
+              <span className="text-xs font-semibold text-slate-300">Discord Channel Sync</span>
+              <span className="text-[11px] font-mono text-slate-400">
                 Server ID: {state.settings.guildId}
               </span>
             </div>
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg">
-              <span className="text-xs text-slate-600 truncate">
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#0B0E14] border border-slate-800 rounded-lg">
+              <span className="text-xs text-slate-300 truncate">
                 {loadingChannels
                   ? 'Fetching channels from Discord...'
                   : channelSource === 'discord'
@@ -364,7 +364,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                 type="button"
                 disabled={loadingChannels}
                 onClick={() => void fetchChannels(state.settings.guildId, true)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800 whitespace-nowrap disabled:opacity-50"
+                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-400 hover:text-indigo-300 whitespace-nowrap disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loadingChannels ? 'animate-spin' : ''}`} />
                 Refresh
@@ -373,14 +373,14 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="default-confession-channel-select" className="text-xs font-semibold text-slate-700">
+            <label htmlFor="default-confession-channel-select" className="text-xs font-semibold text-slate-300">
               Default Confession Channel
             </label>
             <select
               id="default-confession-channel-select"
               value={defaultChannelKey}
               onChange={(e) => handleSelectDefaultConfessionChannel(e.target.value)}
-              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3 py-2 text-sm font-mono bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
             >
               {selectableChannels.map((ch) => {
                 const isSnowflake = /^\d{15,22}$/.test(ch.id);
@@ -392,21 +392,21 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                 );
               })}
             </select>
-            <p className="text-[11px] text-slate-500">
-              Used when members run <span className="font-mono">/confess</span> or{' '}
-              <span className="font-mono">/poll</span> without picking another channel.
+            <p className="text-[11px] text-slate-400">
+              Used when members run <span className="font-mono text-slate-300">/confess</span> or{' '}
+              <span className="font-mono text-slate-300">/poll</span> without picking another channel.
             </p>
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="modlog-channel-select" className="text-xs font-semibold text-slate-700">
+            <label htmlFor="modlog-channel-select" className="text-xs font-semibold text-slate-300">
               Staff Author Audit Channel (Logs)
             </label>
             <select
               id="modlog-channel-select"
               value={selectedModLogKey}
               onChange={(e) => handleSelectModLogChannel(e.target.value)}
-              className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3 py-2 text-sm font-mono bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
             >
               {selectableChannels.map((ch) => {
                 const isSnowflake = /^\d{15,22}$/.test(ch.id);
@@ -429,13 +429,13 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                   setModLogChannelName(e.target.value);
                 }}
                 placeholder="#mod-audit-logs"
-                className="w-full mt-1.5 px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full mt-1.5 px-3 py-2 text-sm font-mono bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
               />
             )}
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="cooldown-input" className="text-xs font-semibold text-slate-700">
+            <label htmlFor="cooldown-input" className="text-xs font-semibold text-slate-300">
               Member Slowmode (Seconds)
             </label>
             <input
@@ -445,12 +445,12 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
               max={3600}
               value={cooldownSeconds}
               onChange={(e) => setCooldownSeconds(Number(e.target.value))}
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
             />
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="maxlen-input" className="text-xs font-semibold text-slate-700">
+            <label htmlFor="maxlen-input" className="text-xs font-semibold text-slate-300">
               Max Confession Length (Characters)
             </label>
             <input
@@ -460,12 +460,12 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
               max={2000}
               value={maxConfessionLength}
               onChange={(e) => setMaxConfessionLength(Number(e.target.value))}
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
             />
           </div>
 
           <div className="space-y-1.5 md:col-span-2">
-            <label htmlFor="next-number-input" className="text-xs font-semibold text-slate-700">
+            <label htmlFor="next-number-input" className="text-xs font-semibold text-slate-300">
               Next Confession Number (Starting ID)
             </label>
             <div className="flex flex-col sm:flex-row sm:items-center gap-3">
@@ -475,10 +475,10 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                 min={1}
                 value={nextConfessionNumber}
                 onChange={(e) => setNextConfessionNumber(Number(e.target.value))}
-                className="sm:w-56 px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="sm:w-56 px-3 py-2 text-sm font-mono tabular-nums bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
               />
-              <span className="text-xs text-slate-500">
-                Or use <span className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">/config set_number</span> in Discord. Example: set 1232 so the next confession starts at #1232, then #1233, #1234...
+              <span className="text-xs text-slate-400">
+                Or use <span className="font-mono bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded">/config set_number</span> in Discord. Example: set 1232 so the next confession starts at #1232, then #1233, #1234...
               </span>
             </div>
           </div>
@@ -486,82 +486,82 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
 
         {/* Toggles */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-          <label className="flex items-start gap-3 p-3.5 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+          <label className="flex items-start gap-3 p-3.5 bg-[#0B0E14] border border-slate-800 rounded-lg cursor-pointer hover:border-slate-700">
             <input
               type="checkbox"
               checked={reviewMode}
               onChange={(e) => setReviewMode(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              className="mt-0.5 rounded border-slate-600 bg-slate-900 text-[#5865F2] focus:ring-[#5865F2]"
             />
             <div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-slate-100">
                 Review Mode (Pre-Post Approval)
               </div>
-              <div className="text-xs text-slate-500">
+              <div className="text-xs text-slate-400">
                 Hold all confessions in the Review Queue until an admin approves them.
               </div>
             </div>
           </label>
 
-          <label className="flex items-start gap-3 p-3.5 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+          <label className="flex items-start gap-3 p-3.5 bg-[#0B0E14] border border-slate-800 rounded-lg cursor-pointer hover:border-slate-700">
             <input
               type="checkbox"
               checked={notifyUsersOfAuditLogs}
               onChange={(e) => setNotifyUsersOfAuditLogs(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              className="mt-0.5 rounded border-slate-600 bg-slate-900 text-[#5865F2] focus:ring-[#5865F2]"
             />
             <div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-slate-100">
                 /checklogs Transparency Notice
               </div>
-              <div className="text-xs text-slate-500">
+              <div className="text-xs text-slate-400">
                 Inform members via /checklogs that admins see author audit trails.
               </div>
             </div>
           </label>
 
-          <label className="flex items-start gap-3 p-3.5 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+          <label className="flex items-start gap-3 p-3.5 bg-[#0B0E14] border border-slate-800 rounded-lg cursor-pointer hover:border-slate-700">
             <input
               type="checkbox"
               checked={allowReplies}
               onChange={(e) => setAllowReplies(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              className="mt-0.5 rounded border-slate-600 bg-slate-900 text-[#5865F2] focus:ring-[#5865F2]"
             />
             <div>
-              <div className="text-sm font-semibold text-slate-900">Allow Anonymous Replies</div>
-              <div className="text-xs text-slate-500">
+              <div className="text-sm font-semibold text-slate-100">Allow Anonymous Replies</div>
+              <div className="text-xs text-slate-400">
                 Let members reply anonymously in confession threads.
               </div>
             </div>
           </label>
 
-          <label className="flex items-start gap-3 p-3.5 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+          <label className="flex items-start gap-3 p-3.5 bg-[#0B0E14] border border-slate-800 rounded-lg cursor-pointer hover:border-slate-700">
             <input
               type="checkbox"
               checked={allowImages}
               onChange={(e) => setAllowImages(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              className="mt-0.5 rounded border-slate-600 bg-slate-900 text-[#5865F2] focus:ring-[#5865F2]"
             />
             <div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-slate-100">
                 Allow Media Attachments (Images, Video, Audio)
               </div>
-              <div className="text-xs text-slate-500">
+              <div className="text-xs text-slate-400">
                 Support image, video, and audio URLs or Discord uploads on confessions.
               </div>
             </div>
           </label>
 
-          <label className="sm:col-span-2 flex items-start gap-3 p-3.5 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+          <label className="sm:col-span-2 flex items-start gap-3 p-3.5 bg-[#0B0E14] border border-slate-800 rounded-lg cursor-pointer hover:border-slate-700">
             <input
               type="checkbox"
               checked={allowPolls}
               onChange={(e) => setAllowPolls(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              className="mt-0.5 rounded border-slate-600 bg-slate-900 text-[#5865F2] focus:ring-[#5865F2]"
             />
             <div>
-              <div className="text-sm font-semibold text-slate-900">Allow Anonymous Polls</div>
-              <div className="text-xs text-slate-500">
+              <div className="text-sm font-semibold text-slate-100">Allow Anonymous Polls</div>
+              <div className="text-xs text-slate-400">
                 Enable /poll for private community voting.
               </div>
             </div>
@@ -569,9 +569,9 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
         </div>
 
         {/* Keyword Filters */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2 border-t border-slate-100">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2 border-t border-slate-800">
           <div className="space-y-1.5">
-            <label htmlFor="auto-flag-input" className="text-xs font-semibold text-slate-700">
+            <label htmlFor="auto-flag-input" className="text-xs font-semibold text-slate-300">
               Auto-Flag Keywords (Routes to Review Queue)
             </label>
             <input
@@ -580,13 +580,13 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
               value={autoFlagText}
               onChange={(e) => setAutoFlagText(e.target.value)}
               placeholder="doxx, leak, harass"
-              className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3 py-2 text-sm font-mono bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
             />
-            <p className="text-xs text-slate-500">Comma-separated words that hold posts for review.</p>
+            <p className="text-xs text-slate-400">Comma-separated words that hold posts for review.</p>
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="auto-block-input" className="text-xs font-semibold text-slate-700">
+            <label htmlFor="auto-block-input" className="text-xs font-semibold text-slate-300">
               Auto-Block Keywords (Hard Reject + Log Offender)
             </label>
             <input
@@ -595,9 +595,9 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
               value={autoBlockText}
               onChange={(e) => setAutoBlockText(e.target.value)}
               placeholder="discord.gg/scam, spamlink"
-              className="w-full px-3 py-2 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3 py-2 text-sm font-mono bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
             />
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-400">
               Comma-separated phrases blocked immediately while logging the offender.
             </p>
           </div>
@@ -605,22 +605,22 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
       </div>
 
       {/* Embed Appearance */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <div className="bg-[#131722] border border-slate-800 rounded-xl p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-slate-900">Custom Embed Styling</h3>
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+          <h3 className="text-sm font-bold text-slate-100">Custom Embed Styling</h3>
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 cursor-pointer">
             <input
               type="checkbox"
               checked={randomEmbedColors}
               onChange={(e) => setRandomEmbedColors(e.target.checked)}
-              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              className="rounded border-slate-600 bg-slate-900 text-[#5865F2] focus:ring-[#5865F2]"
             />
             Rotate vibrant embed colors per confession
           </label>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="space-y-2">
-            <label htmlFor="embed-color-input" className="text-xs font-semibold text-slate-700">
+            <label htmlFor="embed-color-input" className="text-xs font-semibold text-slate-300">
               Embed Accent Color
             </label>
             <div className="flex items-center gap-2 flex-wrap">
@@ -632,8 +632,8 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                   aria-label={`Select color ${hex}`}
                   className={`h-7 w-7 rounded-md border ${
                     embedColor.toLowerCase() === hex.toLowerCase()
-                      ? 'ring-2 ring-offset-2 ring-indigo-600 border-slate-900'
-                      : 'border-slate-300'
+                      ? 'ring-2 ring-offset-2 ring-offset-[#131722] ring-[#5865F2] border-white'
+                      : 'border-slate-600'
                   }`}
                   style={{ backgroundColor: hex }}
                 />
@@ -643,13 +643,13 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                 type="text"
                 value={embedColor}
                 onChange={(e) => setEmbedColor(e.target.value)}
-                className="w-24 px-2.5 py-1 text-xs font-mono border border-slate-200 rounded-md"
+                className="w-24 px-2.5 py-1 text-xs font-mono bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-md"
               />
             </div>
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="footer-text-input" className="text-xs font-semibold text-slate-700">
+            <label htmlFor="footer-text-input" className="text-xs font-semibold text-slate-300">
               Embed Footer Text
             </label>
             <input
@@ -657,22 +657,22 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
               type="text"
               value={footerText}
               onChange={(e) => setFooterText(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3 py-2 text-sm bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
             />
           </div>
         </div>
       </div>
 
       {/* Unlimited Confession Channels */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <div className="bg-[#131722] border border-slate-800 rounded-xl p-6 space-y-4">
         <div>
-          <h3 className="text-sm font-bold text-slate-900">Unlimited Confession Channels</h3>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h3 className="text-sm font-bold text-slate-100">Unlimited Confession Channels</h3>
+          <p className="text-xs text-slate-400 mt-0.5">
             Configure as many confession channels as your server needs—completely free.
           </p>
         </div>
 
-        <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
+        <div className="divide-y divide-slate-800 border border-slate-800 bg-[#0B0E14] rounded-lg">
           {channels.map((ch, idx) => {
             const linkedId = extractLocalDiscordId(ch);
             return (
@@ -682,9 +682,9 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-mono font-semibold text-slate-900">{ch.name}</span>
+                    <span className="text-sm font-mono font-semibold text-slate-100">{ch.name}</span>
                     {idx === 0 && (
-                      <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
                         Default
                       </span>
                     )}
@@ -694,7 +694,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                       </span>
                     )}
                   </div>
-                  <div className="text-xs text-slate-500">{ch.topic}</div>
+                  <div className="text-xs text-slate-400">{ch.topic}</div>
                 </div>
                 <div className="flex items-center gap-4 text-xs">
                   {idx > 0 && (
@@ -703,12 +703,12 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                       onClick={() =>
                         setChannels((prev) => [ch, ...prev.filter((item) => item.id !== ch.id)])
                       }
-                      className="text-indigo-600 hover:text-indigo-800 font-medium whitespace-nowrap"
+                      className="text-indigo-400 hover:text-indigo-300 font-medium whitespace-nowrap"
                     >
                       Set Default
                     </button>
                   )}
-                  <label className="inline-flex items-center gap-1.5 text-slate-700">
+                  <label className="inline-flex items-center gap-1.5 text-slate-300">
                     <input
                       type="checkbox"
                       checked={ch.allowImages}
@@ -722,7 +722,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                     />
                     Media
                   </label>
-                  <label className="inline-flex items-center gap-1.5 text-slate-700">
+                  <label className="inline-flex items-center gap-1.5 text-slate-300">
                     <input
                       type="checkbox"
                       checked={ch.allowReplies}
@@ -741,7 +741,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                       type="button"
                       onClick={() => setChannels((prev) => prev.filter((item) => item.id !== ch.id))}
                       aria-label={`Remove channel ${ch.name}`}
-                      className="p-1.5 text-slate-400 hover:text-rose-600 rounded"
+                      className="p-1.5 text-slate-400 hover:text-rose-400 rounded"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -762,7 +762,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
                   handleAddDiscordChannel(e.target.value);
                 }
               }}
-              className="flex-1 px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="flex-1 px-3 py-2 text-xs font-mono bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
             >
               <option value="">Select a Discord channel to add...</option>
               {addableFetchedChannels.map((ch) => (
@@ -782,7 +782,7 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
             onChange={(e) => setNewChannelName(e.target.value)}
             placeholder="New channel name (e.g. relationships)"
             aria-label="New confession channel name"
-            className="sm:w-56 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="sm:w-56 px-3 py-2 text-xs bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
           />
           <input
             type="text"
@@ -790,12 +790,12 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
             onChange={(e) => setNewChannelTopic(e.target.value)}
             placeholder="Channel description..."
             aria-label="New confession channel description"
-            className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="flex-1 px-3 py-2 text-xs bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
           />
           <button
             type="button"
             onClick={handleAddChannel}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-100 bg-slate-800 border border-slate-700 hover:bg-slate-700 rounded-lg whitespace-nowrap"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Channel

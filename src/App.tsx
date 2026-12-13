@@ -8,8 +8,15 @@ import { LandingView } from './components/LandingView';
 import { ReportsBansView } from './components/ReportsBansView';
 import { ReviewQueueView } from './components/ReviewQueueView';
 import { SettingsView } from './components/SettingsView';
-import { Sidebar, type NavTab } from './components/Sidebar';
+import { Sidebar } from './components/Sidebar';
 import { SimulatorView } from './components/SimulatorView';
+import {
+  NAV_STORAGE_KEY,
+  type NavTab,
+  type NavigationState,
+  buildNavigationUrl,
+  resolveInitialNavigation,
+} from './utils/navigation';
 
 const TAB_TITLES: Record<NavTab, { title: string; subtitle: string }> = {
   audit: {
@@ -38,18 +45,25 @@ const TAB_TITLES: Record<NavTab, { title: string; subtitle: string }> = {
   },
 };
 
-function getInitialViewMode(): 'landing' | 'workspace' {
-  if (typeof window === 'undefined') return 'landing';
-  const params = new URLSearchParams(window.location.search);
-  if (params.get('autostart') === '1' || params.get('view') === 'admin') {
-    return 'workspace';
+function readInitialNavigation(): NavigationState {
+  if (typeof window === 'undefined') {
+    return { viewMode: 'landing', activeTab: 'audit' };
   }
-  return 'landing';
+  let stored: string | null = null;
+  try {
+    stored = window.localStorage.getItem(NAV_STORAGE_KEY);
+  } catch {
+    stored = null;
+  }
+  return resolveInitialNavigation({
+    search: window.location.search,
+    storageValue: stored,
+  });
 }
 
 export default function App() {
-  const [viewMode, setViewMode] = useState<'landing' | 'workspace'>(getInitialViewMode);
-  const [activeTab, setActiveTab] = useState<NavTab>('audit');
+  const [navState, setNavState] = useState<NavigationState>(readInitialNavigation);
+  const { viewMode, activeTab } = navState;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [state, setState] = useState<BotState | null>(null);
   const [runtime, setRuntime] = useState<BotRuntimeStatus>({
@@ -88,6 +102,76 @@ export default function App() {
   useEffect(() => {
     loadState();
   }, [loadState]);
+
+  const persistNavigation = useCallback((next: NavigationState, historyMode: 'push' | 'replace' = 'push') => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(NAV_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota / privacy mode errors
+    }
+    const targetUrl = buildNavigationUrl(
+      window.location.pathname,
+      window.location.search,
+      window.location.hash,
+      next,
+    );
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (targetUrl !== currentUrl) {
+      if (historyMode === 'push') {
+        window.history.pushState(next, '', targetUrl);
+      } else {
+        window.history.replaceState(next, '', targetUrl);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    persistNavigation(navState, 'replace');
+  }, [navState, persistNavigation]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      let stored: string | null = null;
+      try {
+        stored = window.localStorage.getItem(NAV_STORAGE_KEY);
+      } catch {
+        stored = null;
+      }
+      const next = resolveInitialNavigation({
+        search: window.location.search,
+        storageValue: stored,
+      });
+      setNavState(next);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigate = useCallback(
+    (partial: Partial<NavigationState>) => {
+      setNavState((prev) => {
+        const next: NavigationState = {
+          viewMode: partial.viewMode ?? prev.viewMode,
+          activeTab: partial.activeTab ?? prev.activeTab,
+        };
+        persistNavigation(next, 'push');
+        return next;
+      });
+    },
+    [persistNavigation],
+  );
+
+  const setActiveTab = useCallback(
+    (tab: NavTab) => navigate({ viewMode: 'workspace', activeTab: tab }),
+    [navigate],
+  );
+
+  const setViewMode = useCallback(
+    (mode: 'landing' | 'workspace') => navigate({ viewMode: mode }),
+    [navigate],
+  );
 
   const activeGuildId = state ? state.activeGuildId || state.settings.guildId : '';
   const guildConfigs =
@@ -133,14 +217,14 @@ export default function App() {
 
   if (error || !state) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 space-y-3">
-          <h1 className="text-base font-bold text-slate-900">Unable to connect to bot server</h1>
-          <p className="text-sm text-slate-600">{error || 'No state returned.'}</p>
+      <div className="min-h-screen bg-[#0B0E14] flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-[#131722] border border-slate-800 rounded-xl p-6 space-y-3">
+          <h1 className="text-base font-bold text-white">Unable to connect to bot server</h1>
+          <p className="text-sm text-slate-400">{error || 'No state returned.'}</p>
           <button
             type="button"
             onClick={loadState}
-            className="px-4 py-2 text-xs font-medium text-white bg-indigo-600 rounded-lg hover:bg-indigo-700"
+            className="px-4 py-2 text-xs font-medium text-white bg-[#5865F2] rounded-lg hover:bg-[#4752C4]"
           >
             Retry Connection
           </button>
@@ -153,18 +237,9 @@ export default function App() {
     return (
       <LandingView
         runtime={runtime}
-        onOpenAdminConsole={() => {
-          setActiveTab('audit');
-          setViewMode('workspace');
-        }}
-        onOpenSimulator={() => {
-          setActiveTab('simulator');
-          setViewMode('workspace');
-        }}
-        onOpenSetup={() => {
-          setActiveTab('setup');
-          setViewMode('workspace');
-        }}
+        onOpenAdminConsole={() => navigate({ viewMode: 'workspace', activeTab: 'audit' })}
+        onOpenSimulator={() => navigate({ viewMode: 'workspace', activeTab: 'simulator' })}
+        onOpenSetup={() => navigate({ viewMode: 'workspace', activeTab: 'setup' })}
       />
     );
   }
@@ -172,7 +247,7 @@ export default function App() {
   const headerInfo = TAB_TITLES[activeTab];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div className="min-h-screen bg-[#0B0E14] text-slate-100 flex">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -199,25 +274,25 @@ export default function App() {
 
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Workspace Header */}
-        <header className="h-16 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 shrink-0">
+        <header className="h-16 bg-[#131722] border-b border-slate-800 px-4 lg:px-8 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+              className="lg:hidden p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
             >
               <Menu className="h-5 w-5" />
             </button>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 truncate">
+              <div className="flex items-center gap-2 text-sm font-semibold text-white truncate">
                 <span className="hidden sm:inline">{state.settings.guildName}</span>
-                <span className="hidden sm:inline text-slate-400" aria-hidden="true">
+                <span className="hidden sm:inline text-slate-600" aria-hidden="true">
                   /
                 </span>
-                <span className="text-indigo-700 truncate">{headerInfo.title}</span>
+                <span className="text-indigo-400 truncate">{headerInfo.title}</span>
               </div>
-              <p className="hidden sm:block text-xs text-slate-500 truncate">
+              <p className="hidden sm:block text-xs text-slate-400 truncate">
                 {headerInfo.subtitle}
               </p>
             </div>
@@ -228,7 +303,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('audit')}
-                className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 text-xs font-medium text-white bg-[#5865F2] hover:bg-[#4752C4] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Open Admin Audit</span>
@@ -238,7 +313,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('simulator')}
-                className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-2 px-3 sm:px-4 py-2 text-xs font-medium text-white bg-[#5865F2] hover:bg-[#4752C4] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <MessageSquarePlus className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Test /confess Simulator</span>
@@ -253,13 +328,13 @@ export default function App() {
           {toast && (
             <div
               role="status"
-              className="mb-5 px-4 py-2.5 bg-slate-900 text-white text-xs font-medium rounded-lg flex items-center justify-between"
+              className="mb-5 px-4 py-2.5 bg-[#191E2E] border border-indigo-500/40 text-slate-100 text-xs font-medium rounded-lg flex items-center justify-between shadow-lg"
             >
               <span>{toast}</span>
               <button
                 type="button"
                 onClick={() => setToast(null)}
-                className="text-slate-300 hover:text-white text-xs ml-4"
+                className="text-slate-400 hover:text-white text-xs ml-4"
               >
                 Dismiss
               </button>

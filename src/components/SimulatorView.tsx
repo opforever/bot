@@ -365,9 +365,9 @@ export function SimulatorView({
   return (
     <div className="space-y-5">
       {/* Acting Member Bar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-[#131722] border border-slate-800 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center gap-3 flex-wrap">
-          <label htmlFor="acting-member-select" className="text-xs font-semibold text-slate-700">
+          <label htmlFor="acting-member-select" className="text-xs font-semibold text-slate-300">
             Simulate Acting Discord Member:
           </label>
           <select
@@ -377,7 +377,7 @@ export function SimulatorView({
               setActingUserId(e.target.value);
               setEphemeralNotice(null);
             }}
-            className="px-3 py-1.5 text-sm bg-slate-50 border border-slate-200 rounded-lg font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="px-3 py-1.5 text-sm bg-[#0B0E14] border border-slate-700 rounded-lg font-medium text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
             {state.members.map((m) => {
               const memberStatus = getMemberGuildStatus(m, activeGuildId, activeGuildId);
@@ -399,7 +399,7 @@ export function SimulatorView({
           <button
             type="button"
             onClick={handleCheckLogs}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 border border-slate-700 hover:bg-slate-700 rounded-lg transition-colors whitespace-nowrap"
           >
             <Info className="h-3.5 w-3.5" />
             Run /checklogs
@@ -407,7 +407,7 @@ export function SimulatorView({
           <button
             type="button"
             onClick={onSwitchToAudit}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-300 bg-indigo-500/15 border border-indigo-500/30 hover:bg-indigo-500/25 rounded-lg transition-colors whitespace-nowrap"
           >
             <Eye className="h-3.5 w-3.5" />
             View Unmasked in Admin Audit
@@ -416,7 +416,7 @@ export function SimulatorView({
       </div>
 
       {/* Discord Client Frame */}
-      <div className="rounded-xl overflow-hidden border border-slate-300 bg-[#313338] text-slate-100 grid grid-cols-1 lg:grid-cols-12 min-h-[620px]">
+      <div className="rounded-xl overflow-hidden border border-slate-800 bg-[#313338] text-slate-100 grid grid-cols-1 lg:grid-cols-12 min-h-[620px]">
         {/* Discord Channel Sidebar */}
         <div className="lg:col-span-3 bg-[#2B2D31] border-b lg:border-b-0 lg:border-r border-[#1E1F22] flex flex-col">
           <div className="px-4 h-12 border-b border-[#1E1F22] flex items-center justify-between">

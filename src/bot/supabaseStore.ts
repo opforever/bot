@@ -26,12 +26,24 @@ export const SUPABASE_TABLES = [
   'veilguard_moderation_logs',
 ] as const;
 
+export const DEFAULT_STORAGE_BUCKET = 'veilguard-media';
+export const DEFAULT_MAX_MEDIA_BYTES = 50 * 1024 * 1024;
+
+export const DISCORD_MEDIA_HOSTS = new Set<string>([
+  'cdn.discordapp.com',
+  'media.discordapp.net',
+  'cdn.discordapp.net',
+  'images-ext-1.discordapp.net',
+  'images-ext-2.discordapp.net',
+]);
+
 export type SupabaseTableName = (typeof SUPABASE_TABLES)[number];
 
 export interface SupabaseConfig {
   url: string;
   serviceRoleKey: string;
   stateId: string;
+  storageBucket?: string;
 }
 
 export type FetchLike = typeof globalThis.fetch;
@@ -45,6 +57,31 @@ export interface SupabaseSchemaCheckResult {
 export interface SupabaseStoreOptions extends SupabaseConfig {
   fetchImpl?: FetchLike;
 }
+
+export interface MirrorMediaParams {
+  url: string;
+  guildId?: string;
+  category: 'confessions' | 'replies' | 'polls';
+  itemId: string;
+  fileName?: string;
+  contentType?: string;
+  maxBytes?: number;
+  allowedHosts?: string[];
+  allowInsecureForTest?: boolean;
+}
+
+export type MirrorMediaResult =
+  | {
+      ok: true;
+      proxyUrl: string;
+      objectPath: string;
+      contentType: string;
+      sizeBytes: number;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
 
 function stripOuterQuotes(value?: string): string {
   const trimmed = value?.trim() || '';
@@ -78,12 +115,163 @@ export function getSupabaseConfigFromEnv(
   }
 
   const cleanPathname = parsed.pathname.replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
+  const storageBucket = stripOuterQuotes(env.SUPABASE_STORAGE_BUCKET);
 
   return {
     url: parsed.origin + cleanPathname,
     serviceRoleKey: rawKey,
     stateId: stripOuterQuotes(env.SUPABASE_STATE_ID) || 'default',
+    ...(storageBucket ? { storageBucket } : {}),
   };
+}
+
+function isPrivateOrReservedHostname(rawHostname: string): boolean {
+  const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localdomain')
+  ) {
+    return true;
+  }
+
+  // IPv4 literal check
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const octets = ipv4Match.slice(1).map((n) => Number.parseInt(n, 10));
+    if (octets.some((o) => o < 0 || o > 255)) return true;
+    const [a, b] = octets;
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+  }
+
+  // IPv6 loopback / ULA / link-local / v4-mapped
+  if (host.includes(':')) {
+    if (
+      host === '::' ||
+      host === '::1' ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe80:') ||
+      host.startsWith('::ffff:')
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function isAllowedRemoteMediaUrl(
+  rawUrl: string,
+  options?: { allowedHosts?: string[]; allowInsecureForTest?: boolean },
+): { ok: true; url: URL } | { ok: false; error: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, error: 'Media URL is invalid.' };
+  }
+
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Media URL must not include embedded credentials.' };
+  }
+
+  const allowInsecure = Boolean(options?.allowInsecureForTest);
+  if (parsed.protocol !== 'https:' && !(allowInsecure && parsed.protocol === 'http:')) {
+    return { ok: false, error: 'Only HTTPS media URLs are permitted.' };
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (!allowInsecure && isPrivateOrReservedHostname(hostname)) {
+    return { ok: false, error: 'Private or internal network addresses are not permitted.' };
+  }
+
+  const hostSet = options?.allowedHosts
+    ? new Set(options.allowedHosts.map((h) => h.trim().toLowerCase()).filter(Boolean))
+    : DISCORD_MEDIA_HOSTS;
+
+  if (!hostSet.has(hostname)) {
+    return { ok: false, error: `Host "${hostname}" is not in the permitted media CDN allowlist.` };
+  }
+
+  return { ok: true, url: parsed };
+}
+
+export function validateStorageObjectPath(rawPath: string): string | null {
+  if (!rawPath || typeof rawPath !== 'string') return null;
+  if (rawPath.length > 512) return null;
+  if (rawPath.includes('\0') || rawPath.includes('\\')) return null;
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return null;
+  }
+
+  if (decoded.includes('\0') || decoded.includes('\\')) return null;
+
+  const trimmed = decoded.replace(/^\/+/, '');
+  if (!trimmed || trimmed.endsWith('/') || trimmed.includes('//')) return null;
+
+  const segments = trimmed.split('/');
+  if (segments.length === 0 || segments.length > 8) return null;
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.') || seg.includes('..')) {
+      return null;
+    }
+    if (!/^[a-zA-Z0-9._-]+$/.test(seg)) {
+      return null;
+    }
+  }
+
+  return segments.join('/');
+}
+
+export function sanitizeStorageSegment(rawValue: string | undefined, fallback: string): string {
+  const cleaned = (rawValue || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^\.+|\.+$/g, '')
+    .replace(/-+/g, '-')
+    .slice(0, 96);
+  return cleaned || fallback;
+}
+
+export function sanitizeMediaContentType(rawType?: string): string {
+  const base = (rawType || '').split(';')[0].trim().toLowerCase();
+  if (!base || !/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(base)) {
+    return 'application/octet-stream';
+  }
+  const blockedInline = new Set([
+    'text/html',
+    'application/xhtml+xml',
+    'image/svg+xml',
+    'application/javascript',
+    'text/javascript',
+    'application/ecmascript',
+  ]);
+  if (blockedInline.has(base)) {
+    return 'application/octet-stream';
+  }
+  return base;
+}
+
+function encodeStoragePath(objectPath: string): string {
+  return objectPath.split('/').map(encodeURIComponent).join('/');
 }
 
 export function migratePersistedState(parsed: BotState): { state: BotState; migrated: boolean } {
@@ -467,8 +655,10 @@ export class SupabaseStore {
   private readonly url: string;
   private readonly serviceRoleKey: string;
   private readonly stateId: string;
+  private readonly storageBucket: string;
   private readonly fetchImpl: FetchLike;
 
+  private bucketReady = false;
   private lastSyncedState: BotState | null = null;
   private pendingState: { state: BotState; forceFull: boolean } | null = null;
   private activeFlush: Promise<void> | null = null;
@@ -478,7 +668,12 @@ export class SupabaseStore {
     this.url = options.url.replace(/\/+$/, '').replace(/\/rest\/v1$/i, '');
     this.serviceRoleKey = options.serviceRoleKey;
     this.stateId = options.stateId || 'default';
+    this.storageBucket = options.storageBucket?.trim() || DEFAULT_STORAGE_BUCKET;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  }
+
+  getStorageBucket(): string {
+    return this.storageBucket;
   }
 
   private headers(extra?: Record<string, string>): Record<string, string> {
@@ -815,6 +1010,234 @@ export class SupabaseStore {
     }
 
     return { schema, wroteAndCleanedProbe: true };
+  }
+
+  async ensureMediaBucket(): Promise<{ ok: boolean; created?: boolean; error?: string }> {
+    if (this.bucketReady) {
+      return { ok: true, created: false };
+    }
+
+    const checkRes = await this.request(
+      `/storage/v1/bucket/${encodeURIComponent(this.storageBucket)}`,
+      { method: 'GET' },
+    );
+
+    if (checkRes.ok) {
+      this.bucketReady = true;
+      return { ok: true, created: false };
+    }
+
+    if (checkRes.status === 401 || checkRes.status === 403) {
+      return {
+        ok: false,
+        error: 'Supabase Storage authentication failed. Verify SUPABASE_SERVICE_ROLE_KEY.',
+      };
+    }
+
+    const checkMsg = await this.parseErrorMessage(checkRes);
+    const shouldCreate = checkRes.status === 404 || /not found|does not exist/i.test(checkMsg);
+    if (!shouldCreate) {
+      return { ok: false, error: `Storage bucket check failed: ${checkMsg}` };
+    }
+
+    const createRes = await this.request('/storage/v1/bucket', {
+      method: 'POST',
+      body: JSON.stringify({
+        id: this.storageBucket,
+        name: this.storageBucket,
+        public: false,
+        file_size_limit: DEFAULT_MAX_MEDIA_BYTES,
+      }),
+    });
+
+    if (!createRes.ok) {
+      const createMsg = await this.parseErrorMessage(createRes);
+      if (/already exists|duplicate/i.test(createMsg)) {
+        this.bucketReady = true;
+        return { ok: true, created: false };
+      }
+      return { ok: false, error: `Failed to create private media bucket: ${createMsg}` };
+    }
+
+    this.bucketReady = true;
+    console.log(`[Supabase Storage] Private bucket "${this.storageBucket}" created and ready.`);
+    return { ok: true, created: true };
+  }
+
+  async mirrorRemoteMediaToStorage(params: MirrorMediaParams): Promise<MirrorMediaResult> {
+    const rawUrl = params.url?.trim();
+    if (!rawUrl) {
+      return { ok: false, error: 'Missing media URL.' };
+    }
+    if (rawUrl.startsWith('/api/media/storage/')) {
+      const existingPath = validateStorageObjectPath(rawUrl.slice('/api/media/storage/'.length));
+      if (existingPath) {
+        return {
+          ok: true,
+          proxyUrl: `/api/media/storage/${existingPath}`,
+          objectPath: existingPath,
+          contentType: sanitizeMediaContentType(params.contentType),
+          sizeBytes: 0,
+        };
+      }
+    }
+
+    const urlCheck = isAllowedRemoteMediaUrl(rawUrl, {
+      allowedHosts: params.allowedHosts,
+      allowInsecureForTest: params.allowInsecureForTest,
+    });
+    if (!urlCheck.ok) {
+      return { ok: false, error: urlCheck.error };
+    }
+
+    const bucketRes = await this.ensureMediaBucket();
+    if (!bucketRes.ok) {
+      return { ok: false, error: bucketRes.error || 'Media bucket unavailable.' };
+    }
+
+    const maxBytes = params.maxBytes ?? DEFAULT_MAX_MEDIA_BYTES;
+    let currentUrl = urlCheck.url.toString();
+    let downloadRes: Response | null = null;
+
+    for (let redirectCount = 0; redirectCount < 3; redirectCount++) {
+      const res = await this.fetchImpl(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(20_000),
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) {
+          return { ok: false, error: `Remote media redirect missing Location header (HTTP ${res.status}).` };
+        }
+        const resolvedRedirect = new URL(location, currentUrl).toString();
+        const redirectCheck = isAllowedRemoteMediaUrl(resolvedRedirect, {
+          allowedHosts: params.allowedHosts,
+          allowInsecureForTest: params.allowInsecureForTest,
+        });
+        if (!redirectCheck.ok) {
+          return { ok: false, error: `Blocked unsafe redirect target: ${redirectCheck.error}` };
+        }
+        currentUrl = redirectCheck.url.toString();
+        continue;
+      }
+
+      downloadRes = res;
+      break;
+    }
+
+    if (!downloadRes) {
+      return { ok: false, error: 'Too many redirects while fetching remote media.' };
+    }
+
+    if (!downloadRes.ok) {
+      return { ok: false, error: `Remote media fetch returned HTTP ${downloadRes.status}.` };
+    }
+
+    const declaredLength = Number(downloadRes.headers.get('content-length') || '0');
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      return { ok: false, error: `Media file exceeds maximum allowed size (${maxBytes} bytes).` };
+    }
+
+    let buffer: Buffer;
+    if (downloadRes.body) {
+      const reader = downloadRes.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            return { ok: false, error: `Media stream exceeded maximum allowed size (${maxBytes} bytes).` };
+          }
+          chunks.push(value);
+        }
+      }
+      buffer = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+    } else {
+      const ab = await downloadRes.arrayBuffer();
+      if (ab.byteLength > maxBytes) {
+        return { ok: false, error: `Media file exceeded maximum allowed size (${maxBytes} bytes).` };
+      }
+      buffer = Buffer.from(ab);
+    }
+
+    if (buffer.byteLength === 0) {
+      return { ok: false, error: 'Downloaded media file was empty.' };
+    }
+
+    const resolvedContentType = sanitizeMediaContentType(
+      downloadRes.headers.get('content-type') || params.contentType,
+    );
+
+    const urlFilename = urlCheck.url.pathname.split('/').filter(Boolean).pop() || 'attachment';
+    const rawName = params.fileName?.trim() || urlFilename;
+    const safeGuild = sanitizeStorageSegment(params.guildId, 'global');
+    const safeCategory = sanitizeStorageSegment(params.category, 'media');
+    const safeItemId = sanitizeStorageSegment(params.itemId, `item-${Date.now().toString(36)}`);
+    const safeFileName = sanitizeStorageSegment(rawName, 'media.bin');
+
+    const objectPath = `${safeGuild}/${safeCategory}/${safeItemId}/${safeFileName}`;
+    const validatedPath = validateStorageObjectPath(objectPath);
+    if (!validatedPath) {
+      return { ok: false, error: 'Generated storage object path failed validation.' };
+    }
+
+    const uploadRes = await this.fetchImpl(
+      `${this.url}/storage/v1/object/${encodeURIComponent(this.storageBucket)}/${encodeStoragePath(validatedPath)}`,
+      {
+        method: 'POST',
+        headers: {
+          apikey: this.serviceRoleKey,
+          Authorization: `Bearer ${this.serviceRoleKey}`,
+          'Content-Type': resolvedContentType,
+          'x-upsert': 'true',
+          'cache-control': 'max-age=31536000',
+        },
+        body: new Uint8Array(buffer),
+      },
+    );
+
+    if (!uploadRes.ok) {
+      const errMsg = await this.parseErrorMessage(uploadRes);
+      return { ok: false, error: `Supabase Storage upload failed: ${errMsg}` };
+    }
+
+    return {
+      ok: true,
+      proxyUrl: `/api/media/storage/${validatedPath}`,
+      objectPath: validatedPath,
+      contentType: resolvedContentType,
+      sizeBytes: buffer.byteLength,
+    };
+  }
+
+  async fetchMediaObject(objectPath: string, rangeHeader?: string): Promise<Response | null> {
+    const validatedPath = validateStorageObjectPath(objectPath);
+    if (!validatedPath) {
+      return null;
+    }
+
+    const reqHeaders: Record<string, string> = {
+      apikey: this.serviceRoleKey,
+      Authorization: `Bearer ${this.serviceRoleKey}`,
+    };
+    if (rangeHeader && typeof rangeHeader === 'string' && /^bytes=\d*-\d*(,\s*\d*-\d*)*$/i.test(rangeHeader.trim())) {
+      reqHeaders.Range = rangeHeader.trim();
+    }
+
+    return this.fetchImpl(
+      `${this.url}/storage/v1/object/authenticated/${encodeURIComponent(this.storageBucket)}/${encodeStoragePath(validatedPath)}`,
+      {
+        method: 'GET',
+        headers: reqHeaders,
+        signal: AbortSignal.timeout(25_000),
+      },
+    );
   }
 }
 

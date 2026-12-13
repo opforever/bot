@@ -79,6 +79,14 @@ import type {
 export interface DiscordBridgeCallbacks {
   getState: () => BotState;
   setState: (next: BotState) => void;
+  mirrorMedia?: (params: {
+    url: string;
+    guildId?: string;
+    category: 'confessions' | 'replies' | 'polls';
+    itemId: string;
+    fileName?: string;
+    contentType?: string;
+  }) => Promise<string | null>;
 }
 
 export interface DiscordBotHandle {
@@ -989,6 +997,75 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
   }
 
+  function scheduleMediaMirroring(params: {
+    category: 'confessions' | 'replies' | 'polls';
+    itemId: string;
+    guildId?: string;
+    url?: string;
+    fileName?: string;
+    contentType?: string;
+  }) {
+    if (!callbacks.mirrorMedia || !params.url?.trim()) return;
+    const sourceUrl = params.url.trim();
+    if (sourceUrl.startsWith('/api/media/storage/')) return;
+    void callbacks
+      .mirrorMedia({
+        url: sourceUrl,
+        guildId: params.guildId,
+        category: params.category,
+        itemId: params.itemId,
+        fileName: params.fileName,
+        contentType: params.contentType,
+      })
+      .then((mirroredUrl) => {
+        if (!mirroredUrl || mirroredUrl === sourceUrl) return;
+        const latest = callbacks.getState();
+        if (params.category === 'confessions') {
+          let changed = false;
+          const nextConfs = latest.confessions.map((c) => {
+            if (c.id === params.itemId && c.imageUrl === sourceUrl) {
+              changed = true;
+              return { ...c, imageUrl: mirroredUrl };
+            }
+            return c;
+          });
+          if (changed) {
+            callbacks.setState({ ...latest, confessions: nextConfs });
+          }
+        } else if (params.category === 'replies') {
+          let changed = false;
+          const nextReplies = latest.replies.map((r) => {
+            if (r.id === params.itemId && r.imageUrl === sourceUrl) {
+              changed = true;
+              return { ...r, imageUrl: mirroredUrl };
+            }
+            return r;
+          });
+          if (changed) {
+            callbacks.setState({ ...latest, replies: nextReplies });
+          }
+        } else {
+          let changed = false;
+          const nextPolls = latest.polls.map((p) => {
+            if (p.id === params.itemId && p.imageUrl === sourceUrl) {
+              changed = true;
+              return { ...p, imageUrl: mirroredUrl };
+            }
+            return p;
+          });
+          if (changed) {
+            callbacks.setState({ ...latest, polls: nextPolls });
+          }
+        }
+      })
+      .catch((err) => {
+        console.warn(
+          '[VeilGuard] Background media mirror failed:',
+          err instanceof Error ? err.message : err,
+        );
+      });
+  }
+
   async function resolveDiscordGuild(targetGuildId?: string): Promise<Guild | undefined> {
     if (targetGuildId) {
       return (
@@ -1864,6 +1941,14 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           return;
         }
 
+        scheduleMediaMirroring({
+          category: 'confessions',
+          itemId: res.data.id,
+          guildId: res.data.guildId,
+          url: res.data.imageUrl,
+          fileName: res.data.attachmentName,
+          contentType: res.data.attachmentContentType,
+        });
         await sendAdminAuditLog(res.data, interaction.guild, attachment?.size);
         if (res.data.status === 'published') {
           const explicitChannel =
@@ -1933,6 +2018,15 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           await safeRespond(interaction, { content: res.error || 'Unable to post reply.', ephemeral: true });
           return;
         }
+
+        scheduleMediaMirroring({
+          category: 'replies',
+          itemId: res.data.id,
+          guildId: res.data.guildId,
+          url: res.data.imageUrl,
+          fileName: res.data.attachmentName,
+          contentType: res.data.attachmentContentType,
+        });
 
         const col = res.data.embedColor
           ? Number.parseInt(res.data.embedColor.replace('#', ''), 16)
@@ -2086,6 +2180,14 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         );
         callbacks.setState(res.state);
         if (res.ok && res.data) {
+          scheduleMediaMirroring({
+            category: 'polls',
+            itemId: res.data.id,
+            guildId: res.data.guildId,
+            url: res.data.imageUrl,
+            fileName: res.data.attachmentName,
+            contentType: res.data.attachmentContentType,
+          });
           await sendPollAuditLog(res.data, interaction.guild, attachment?.size);
           await postPollToDiscordChannel(
             res.data,
@@ -2644,6 +2746,14 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           }
 
           pendingPollDrafts.delete(draftId);
+          scheduleMediaMirroring({
+            category: 'polls',
+            itemId: res.data.id,
+            guildId: res.data.guildId,
+            url: res.data.imageUrl,
+            fileName: res.data.attachmentName,
+            contentType: res.data.attachmentContentType,
+          });
           if (interaction.guild) {
             await sendPollAuditLog(res.data, interaction.guild, draft.attachmentSize);
             await postPollToDiscordChannel(
@@ -3140,6 +3250,14 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           });
           callbacks.setState(res.state);
           if (res.ok && res.data) {
+            scheduleMediaMirroring({
+              category: 'confessions',
+              itemId: res.data.id,
+              guildId: res.data.guildId,
+              url: res.data.imageUrl,
+              fileName: res.data.attachmentName,
+              contentType: res.data.attachmentContentType,
+            });
             await sendAdminAuditLog(res.data, interaction.guild, uploadedAttachment?.size);
             if (res.data.status === 'published' && interaction.guild) {
               const targetDiscCh = await resolveGuildTextChannel(
@@ -3238,6 +3356,15 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             await safeRespond(interaction, { content: res.error || 'Reply failed.', ephemeral: true });
             return;
           }
+
+          scheduleMediaMirroring({
+            category: 'replies',
+            itemId: res.data.id,
+            guildId: res.data.guildId,
+            url: res.data.imageUrl,
+            fileName: res.data.attachmentName,
+            contentType: res.data.attachmentContentType,
+          });
 
           let threadStatusNote = 'Reply sent to confession thread!';
           if (interaction.guild) {

@@ -13,8 +13,9 @@ import {
 } from 'lucide-react';
 import { BOT_EMBLEM_URL } from '../bot/seed';
 import type { BotRuntimeStatus, GuildConfigEntry } from '../bot/types';
+import type { NavTab } from '../utils/navigation';
 
-export type NavTab = 'audit' | 'review' | 'simulator' | 'reports' | 'settings' | 'setup';
+export type { NavTab };
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -82,16 +83,16 @@ export function Sidebar({
   };
 
   const content = (
-    <div className="flex h-full flex-col bg-white border-r border-slate-200 w-64">
-      <div className="flex items-center justify-between px-5 h-16 border-b border-slate-200">
+    <div className="flex h-full flex-col bg-[#131722] border-r border-slate-800 w-64 text-slate-100">
+      <div className="flex items-center justify-between px-5 h-16 border-b border-slate-800">
         <div className="flex items-center gap-3 min-w-0">
           <img
             src={BOT_EMBLEM_URL}
             alt="Confessions Bot Emblem"
             referrerPolicy="no-referrer"
-            className="h-8 w-8 rounded-lg object-cover border border-slate-200 shrink-0"
+            className="h-8 w-8 rounded-lg object-cover border border-slate-700 shrink-0"
           />
-          <span className="font-display font-bold text-base tracking-tight text-slate-900 whitespace-nowrap truncate">
+          <span className="font-display font-bold text-base tracking-tight text-white whitespace-nowrap truncate">
             Confessions
           </span>
         </div>
@@ -99,25 +100,25 @@ export function Sidebar({
           type="button"
           onClick={onCloseMobile}
           aria-label="Close navigation menu"
-          className="lg:hidden p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+          className="lg:hidden p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="px-4 py-3 border-b border-slate-100 space-y-2">
+      <div className="px-4 py-3 border-b border-slate-800 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <label
             htmlFor="sidebar-guild-switcher"
-            className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+            className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400"
           >
-            <Server className="h-3 w-3 text-slate-400" />
+            <Server className="h-3 w-3 text-slate-500" />
             Active Server ({guildConfigs.length})
           </label>
           <button
             type="button"
             onClick={() => setAddingGuild((v) => !v)}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:text-indigo-800 whitespace-nowrap"
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-400 hover:text-indigo-300 whitespace-nowrap"
           >
             <Plus className="h-3 w-3" />
             Add Server
@@ -137,7 +138,7 @@ export function Sidebar({
               setBusyGuild(false);
             }
           }}
-          className="w-full px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate"
+          className="w-full px-2.5 py-1.5 text-xs font-medium bg-[#0B0E14] border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 truncate"
         >
           {guildConfigs.map((g) => (
             <option key={g.guildId} value={g.guildId}>
@@ -158,7 +159,7 @@ export function Sidebar({
               value={newGuildName}
               onChange={(e) => setNewGuildName(e.target.value)}
               placeholder="e.g. QA Sandbox Server"
-              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-2.5 py-1.5 text-xs bg-[#0B0E14] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             <label htmlFor="new-server-id" className="sr-only">
               Discord Server ID (optional)
@@ -169,13 +170,13 @@ export function Sidebar({
               value={newGuildId}
               onChange={(e) => setNewGuildId(e.target.value)}
               placeholder="Server ID (optional)"
-              className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-2.5 py-1.5 text-xs font-mono bg-[#0B0E14] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             <div className="flex items-center gap-1.5">
               <button
                 type="submit"
                 disabled={busyGuild}
-                className="flex-1 px-2.5 py-1 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-md disabled:opacity-50"
+                className="flex-1 px-2.5 py-1 text-xs font-medium text-white bg-[#5865F2] hover:bg-[#4752C4] rounded-md disabled:opacity-50"
               >
                 Create
               </button>
@@ -186,7 +187,7 @@ export function Sidebar({
                   setNewGuildName('');
                   setNewGuildId('');
                 }}
-                className="px-2.5 py-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md"
+                className="px-2.5 py-1 text-xs font-medium text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-md"
               >
                 Cancel
               </button>
@@ -213,20 +214,20 @@ export function Sidebar({
                 onSelectTab(item.id);
                 onCloseMobile();
               }}
-              className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+              className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap border ${
                 active
-                  ? 'bg-indigo-50 text-indigo-700'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                  : 'border-transparent text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
               }`}
             >
               <span className="flex items-center gap-2.5 min-w-0">
-                <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-indigo-600' : 'text-slate-400'}`} />
+                <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-indigo-400' : 'text-slate-500'}`} />
                 <span className="truncate">{item.label}</span>
               </span>
               {typeof item.count === 'number' && item.count > 0 && (
                 <span
                   className={`font-mono tabular-nums text-xs font-semibold ${
-                    active ? 'text-indigo-700' : 'text-amber-700'
+                    active ? 'text-indigo-300' : 'text-amber-400'
                   }`}
                 >
                   {item.count}
@@ -236,14 +237,14 @@ export function Sidebar({
           );
         })}
 
-        <div className="pt-3 mt-3 border-t border-slate-100">
+        <div className="pt-3 mt-3 border-t border-slate-800">
           <button
             type="button"
             onClick={() => {
               onReturnHome();
               onCloseMobile();
             }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-500 hover:text-slate-900 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 transition-colors whitespace-nowrap"
           >
             <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
             <span>Back to Bot Homepage</span>
@@ -251,9 +252,9 @@ export function Sidebar({
         </div>
       </nav>
 
-      <div className="p-4 border-t border-slate-200 text-xs text-slate-500 space-y-1">
-        <div className="font-medium text-slate-700">Admin Transparency Active</div>
-        <p className="leading-relaxed text-slate-500">
+      <div className="p-4 border-t border-slate-800 text-xs text-slate-400 space-y-1">
+        <div className="font-medium text-slate-200">Admin Transparency Active</div>
+        <p className="leading-relaxed text-slate-400">
           Every confession and reply logs full Discord author metadata to moderators.
         </p>
       </div>
@@ -266,7 +267,7 @@ export function Sidebar({
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-slate-900/40"
+            className="fixed inset-0 bg-black/70"
             onClick={onCloseMobile}
             aria-hidden="true"
           />

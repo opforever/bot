@@ -16,7 +16,7 @@ export function MediaAttachment({
   fileName,
   contentType,
   alt,
-  variant = 'light',
+  variant = 'dark',
   compact = false,
   className = '',
 }: MediaAttachmentProps) {

@@ -86,9 +86,9 @@ export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
   return (
     <div className="space-y-6 max-w-5xl">
       {/* Connection & Deployment Overview */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="bg-[#131722] border border-slate-800 rounded-xl p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-7 space-y-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-indigo-700">
+          <div className="flex items-center gap-2 text-xs font-semibold text-indigo-400">
             <ShieldCheck className="h-4 w-4" />
             <span>
               {runtime.discordConnected
@@ -96,35 +96,35 @@ export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
                 : 'Bot Engine Ready (Simulator + API Active)'}
             </span>
           </div>
-          <h2 className="text-lg font-bold text-slate-900">
+          <h2 className="text-lg font-bold text-white">
             {runtime.discordConnected
               ? 'Bot Online — Invite to Your Discord Server'
               : 'Connect to Your Live Discord Server'}
           </h2>
-          <p className="text-sm text-slate-600 leading-relaxed">
+          <p className="text-sm text-slate-300 leading-relaxed">
             {runtime.discordConnected ? (
               <>
-                <span className="font-semibold text-slate-900">{runtime.botTag}</span> is connected and
+                <span className="font-semibold text-white">{runtime.botTag}</span> is connected and
                 has registered all {runtime.commandsRegistered} slash commands. Use the invite link on the
                 right to add the bot to your Discord server, then run{' '}
-                <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">/setup</span> in
+                <span className="font-mono text-xs bg-slate-800 text-indigo-300 px-1.5 py-0.5 rounded">/setup</span> in
                 your server.
               </>
             ) : (
               <>
-                The Node.js <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">discord.js</span>{' '}
+                The Node.js <span className="font-mono text-xs bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded">discord.js</span>{' '}
                 bot runtime is built directly into this server. Add{' '}
-                <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">DISCORD_BOT_TOKEN</span>{' '}
+                <span className="font-mono text-xs bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded">DISCORD_BOT_TOKEN</span>{' '}
                 and{' '}
-                <span className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">DISCORD_CLIENT_ID</span>{' '}
+                <span className="font-mono text-xs bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded">DISCORD_CLIENT_ID</span>{' '}
                 to your environment secrets to register all {runtime.commandsRegistered} slash commands and connect live guilds.
               </>
             )}
           </p>
         </div>
 
-        <div className="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
-          <div className="text-xs font-semibold text-slate-800">
+        <div className="lg:col-span-5 bg-[#0B0E14] border border-slate-800 rounded-xl p-4 space-y-3">
+          <div className="text-xs font-semibold text-slate-200">
             Bot Invite Link Generator (Kick & Moderate Permissions Included)
           </div>
           <div>
@@ -137,12 +137,12 @@ export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
               value={effectiveClientId}
               onChange={(e) => setClientId(e.target.value)}
               placeholder="Paste Discord Application Client ID..."
-              className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full px-3 py-2 text-xs font-mono bg-[#131722] border border-slate-700 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
           {inviteUrl ? (
             <div className="space-y-2">
-              <div className="p-2.5 bg-white border border-slate-200 rounded-lg text-[11px] font-mono text-slate-600 break-all">
+              <div className="p-2.5 bg-[#131722] border border-slate-800 rounded-lg text-[11px] font-mono text-slate-300 break-all">
                 {inviteUrl}
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -150,7 +150,7 @@ export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
                   href={inviteUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#5865F2] hover:bg-[#4752C4] rounded-lg"
                 >
                   <Link2 className="h-3.5 w-3.5" />
                   Add Bot to Server
@@ -158,15 +158,15 @@ export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
                 <button
                   type="button"
                   onClick={handleCopyInvite}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 border border-slate-700 hover:bg-slate-700 rounded-lg"
                 >
-                  {copiedUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedUrl ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                   {copiedUrl ? 'Copied' : 'Copy Invite URL'}
                 </button>
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 text-xs text-slate-500">
+            <div className="flex items-center gap-1.5 text-xs text-slate-400">
               <Link2 className="h-3.5 w-3.5" />
               <span>Enter your Application Client ID to build the OAuth2 invite link.</span>
             </div>
@@ -175,12 +175,12 @@ export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
       </div>
 
       {/* Feature Parity Matrix (Free Forever) */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200">
-          <h3 className="text-sm font-bold text-slate-900">
+      <div className="bg-[#131722] border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-800">
+          <h3 className="text-sm font-bold text-white">
             Slash Command Reference (All Features Free)
           </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-slate-400 mt-0.5">
             Complete parity with confessions.bot plus unrestricted admin author visibility and server removal tools.
           </p>
         </div>
@@ -188,22 +188,22 @@ export function CommandsSetupView({ runtime }: CommandsSetupViewProps) {
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+              <tr className="border-b border-slate-800 bg-[#0B0E14] text-xs font-medium text-slate-400">
                 <th className="py-3 px-4">Command</th>
                 <th className="py-3 px-4">Access</th>
                 <th className="py-3 px-4">Behavior</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200 text-sm">
+            <tbody className="divide-y divide-slate-800 text-sm">
               {SLASH_COMMAND_LIST.map((item) => (
-                <tr key={item.cmd} className="hover:bg-slate-50/70">
-                  <td className="py-3 px-4 font-mono text-xs font-semibold text-indigo-700 sm:whitespace-nowrap break-words">
+                <tr key={item.cmd} className="hover:bg-slate-800/40">
+                  <td className="py-3 px-4 font-mono text-xs font-semibold text-indigo-400 sm:whitespace-nowrap break-words">
                     {item.cmd}
                   </td>
-                  <td className="py-3 px-4 text-xs font-medium text-slate-700 sm:whitespace-nowrap">
+                  <td className="py-3 px-4 text-xs font-medium text-slate-300 sm:whitespace-nowrap">
                     {item.access}
                   </td>
-                  <td className="py-3 px-4 text-xs text-slate-600 leading-relaxed">
+                  <td className="py-3 px-4 text-xs text-slate-400 leading-relaxed">
                     {item.desc}
                   </td>
                 </tr>
