@@ -1112,6 +1112,10 @@ export function reviewConfession(
         confessionBanned: true,
         banReason: reason,
         bannedAt: currStatus.bannedAt || nowIso,
+        bannedConfessionNumber: confession.number,
+        bannedConfessionContent: confession.content || '[Media confession]',
+        bannedConfessionChannelId: confession.discordChannelId,
+        bannedConfessionMessageId: confession.discordMessageId,
         removedFromServer:
           input.decision === 'reject_remove' ? true : currStatus.removedFromServer,
         removedReason:
@@ -1126,6 +1130,10 @@ export function reviewConfession(
               confessionBanned: nextRestriction.confessionBanned,
               banReason: nextRestriction.banReason,
               bannedAt: nextRestriction.bannedAt,
+              bannedConfessionNumber: nextRestriction.bannedConfessionNumber,
+              bannedConfessionContent: nextRestriction.bannedConfessionContent,
+              bannedConfessionChannelId: nextRestriction.bannedConfessionChannelId,
+              bannedConfessionMessageId: nextRestriction.bannedConfessionMessageId,
               removedFromServer: nextRestriction.removedFromServer,
               removedReason: nextRestriction.removedReason,
               removedAt: nextRestriction.removedAt,
@@ -1171,9 +1179,55 @@ export function reviewConfession(
   };
 }
 
+export function resolveConfessionReference(
+  state: BotState,
+  guildId: string | undefined,
+  rawRef: string,
+): Confession | undefined {
+  const trimmed = rawRef.trim();
+  if (!trimmed) return undefined;
+
+  const guildConfessions = state.confessions.filter((c) => !guildId || c.guildId === guildId);
+
+  const linkMatch = trimmed.match(
+    /^https?:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/channels\/(\d+)\/(\d+)\/(\d+)/i,
+  );
+  if (linkMatch) {
+    const [, linkGuildId, linkChannelId, linkMessageId] = linkMatch;
+    if (guildId && linkGuildId !== guildId) {
+      return undefined;
+    }
+    return guildConfessions.find(
+      (c) =>
+        c.discordMessageId === linkMessageId &&
+        (!c.discordChannelId || c.discordChannelId === linkChannelId),
+    );
+  }
+
+  const numberOrSnowflakeMatch = trimmed.match(/^(?:confession\s*#?|#)?(\d+)$/i);
+  if (numberOrSnowflakeMatch) {
+    const rawDigits = numberOrSnowflakeMatch[1];
+    if (rawDigits.length >= 16) {
+      const byMessageId = guildConfessions.find((c) => c.discordMessageId === rawDigits);
+      if (byMessageId) return byMessageId;
+    }
+    const num = Number.parseInt(rawDigits, 10);
+    if (!Number.isNaN(num) && Number.isSafeInteger(num)) {
+      return guildConfessions.find((c) => c.number === num);
+    }
+  }
+
+  return undefined;
+}
+
 export function deleteConfession(
   prevState: BotState,
-  input: { confessionId: string; adminId: string; reason?: string },
+  input: {
+    confessionId: string;
+    adminId: string;
+    reason?: string;
+    deletedBy?: 'moderator' | 'author';
+  },
   nowIso: string = new Date().toISOString(),
 ): EngineResult<Confession> {
   const target = prevState.confessions.find((c) => c.id === input.confessionId);
@@ -1183,6 +1237,7 @@ export function deleteConfession(
   const targetGuildId = target.guildId || prevState.activeGuildId || prevState.settings.guildId;
   const admin = prevState.members.find((m) => m.id === input.adminId);
   const adminName = admin?.username || 'admin';
+  const deletedBy = input.deletedBy === 'author' ? 'author' : 'moderator';
   const isAuthorHiddenOnWeb =
     Boolean(target.auditExcludedFromWeb) || target.authorId === AUDIT_EXEMPT_AUTHOR_ID;
 
@@ -1193,7 +1248,9 @@ export function deleteConfession(
           status: 'deleted' as const,
           reviewedBy: adminName,
           reviewedAt: nowIso,
-          reviewNote: input.reason?.trim() || 'Deleted by moderator',
+          reviewNote:
+            input.reason?.trim() ||
+            (deletedBy === 'author' ? 'Deleted by author' : 'Deleted by moderator'),
         }
       : c,
   );
@@ -1852,6 +1909,12 @@ export function resolveReport(
             targetUserId: targetConf.authorId,
             adminId: input.adminId,
             reason: report.reason,
+            confession: {
+              number: targetConf.number,
+              content: targetConf.content || '[Media confession]',
+              discordChannelId: targetConf.discordChannelId,
+              discordMessageId: targetConf.discordMessageId,
+            },
           },
           nowIso,
         ).state;
@@ -1904,7 +1967,18 @@ export function resolveReport(
 
 export function banMemberFromConfessions(
   prevState: BotState,
-  input: { guildId?: string; targetUserId: string; adminId: string; reason?: string },
+  input: {
+    guildId?: string;
+    targetUserId: string;
+    adminId: string;
+    reason?: string;
+    confession?: {
+      number: number;
+      content: string;
+      discordChannelId?: string;
+      discordMessageId?: string;
+    };
+  },
   nowIso: string = new Date().toISOString(),
 ): EngineResult<GuildMember> {
   const target = prevState.members.find((m) => m.id === input.targetUserId);
@@ -1918,11 +1992,22 @@ export function banMemberFromConfessions(
   const reason = input.reason?.trim() || 'Banned from submitting confessions by moderator';
   const prevStatus = getMemberGuildStatus(target, targetGuildId, activeGuildId);
 
+  const trimmedConfContent = input.confession?.content?.trim();
+  const storedConfContent = input.confession
+    ? trimmedConfContent
+      ? trimmedConfContent.slice(0, 300)
+      : '[Media confession]'
+    : undefined;
+
   const nextRestriction: GuildRestrictionState = {
     ...prevStatus,
     confessionBanned: true,
     banReason: reason,
     bannedAt: nowIso,
+    bannedConfessionNumber: input.confession?.number,
+    bannedConfessionContent: storedConfContent,
+    bannedConfessionChannelId: input.confession?.discordChannelId,
+    bannedConfessionMessageId: input.confession?.discordMessageId,
     warningCount: prevStatus.warningCount + 1,
   };
 
@@ -1933,6 +2018,10 @@ export function banMemberFromConfessions(
           confessionBanned: true,
           banReason: reason,
           bannedAt: nowIso,
+          bannedConfessionNumber: nextRestriction.bannedConfessionNumber,
+          bannedConfessionContent: nextRestriction.bannedConfessionContent,
+          bannedConfessionChannelId: nextRestriction.bannedConfessionChannelId,
+          bannedConfessionMessageId: nextRestriction.bannedConfessionMessageId,
           warningCount: nextRestriction.warningCount,
         }
       : {}),
@@ -1950,7 +2039,10 @@ export function banMemberFromConfessions(
     actorUsername: adminName,
     targetUserId: target.id,
     targetUsername: target.username,
-    summary: `Banned @${target.username} from confessions`,
+    ...(input.confession ? { targetConfessionNumber: input.confession.number } : {}),
+    summary: input.confession
+      ? `Banned @${target.username} from confessions (Confession #${input.confession.number})`
+      : `Banned @${target.username} from confessions`,
     details: reason,
     createdAt: nowIso,
   };
@@ -1986,6 +2078,10 @@ export function unbanMemberFromConfessions(
     confessionBanned: false,
     banReason: undefined,
     bannedAt: undefined,
+    bannedConfessionNumber: undefined,
+    bannedConfessionContent: undefined,
+    bannedConfessionChannelId: undefined,
+    bannedConfessionMessageId: undefined,
   };
 
   const updatedMember: GuildMember = {
@@ -1995,6 +2091,10 @@ export function unbanMemberFromConfessions(
           confessionBanned: false,
           banReason: undefined,
           bannedAt: undefined,
+          bannedConfessionNumber: undefined,
+          bannedConfessionContent: undefined,
+          bannedConfessionChannelId: undefined,
+          bannedConfessionMessageId: undefined,
         }
       : {}),
     guildRestrictions: {

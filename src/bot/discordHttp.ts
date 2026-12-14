@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   ChannelType,
   MessageFlags,
+  PermissionsBitField,
   REST,
   Routes,
   type RawFile,
@@ -527,6 +528,19 @@ export function createHttpInteractionBridge(params: {
     });
   };
 
+  let memberPermissions: PermissionsBitField | null = null;
+  if (raw.member) {
+    try {
+      const rawPerms = raw.member.permissions;
+      memberPermissions =
+        rawPerms !== undefined && rawPerms !== null && rawPerms !== ''
+          ? new PermissionsBitField(BigInt(rawPerms))
+          : new PermissionsBitField(0n);
+    } catch {
+      memberPermissions = new PermissionsBitField(0n);
+    }
+  }
+
   const bridge = {
     id: String(raw.id || ''),
     guildId,
@@ -548,8 +562,10 @@ export function createHttpInteractionBridge(params: {
     member: raw.member
       ? {
           joinedAt: raw.member.joined_at ? new Date(raw.member.joined_at) : null,
+          permissions: memberPermissions,
         }
       : null,
+    memberPermissions,
     isChatInputCommand: () => interactionType === 2,
     isButton: () => interactionType === 3 && componentType === 2,
     isStringSelectMenu: () => interactionType === 3 && componentType === 3,

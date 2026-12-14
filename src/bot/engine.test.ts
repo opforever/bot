@@ -27,6 +27,7 @@ import {
   closeExpiredPolls,
   closePoll,
   createPoll,
+  deleteConfession,
   ensureGuildRegistered,
   extractChannelDiscordId,
   fileReport,
@@ -35,6 +36,7 @@ import {
   parseCustomEmbedColor,
   removeGuildMemberPresence,
   removeMemberFromServer,
+  resolveConfessionReference,
   resolveReport,
   resolveUserAuditMode,
   reviewConfession,
@@ -46,6 +48,7 @@ import {
   submitReply,
   switchActiveGuild,
   syncGuildChannelNames,
+  unbanMemberFromConfessions,
   updateSettings,
   upsertGuildMembersDirectory,
   votePoll,
@@ -1317,25 +1320,41 @@ test('per-user auditLogRules support none, discord_only, web_only, and keep ever
   const optB = pollRes.data!.options[1].id;
 
   // 'none' user votes for A -> no voterRecord saved, anonymous hash blocks duplicate vote, allows switch to B
-  const voteNone1 = votePoll(pollRes.state, { pollId, userId: 'member-1', optionId: optA });
+  const voteNone1 = votePoll(
+    pollRes.state,
+    { pollId, userId: 'member-1', optionId: optA },
+    '2026-12-13T10:08:00.000Z',
+  );
   assert.equal(voteNone1.ok, true);
   assert.equal(voteNone1.data?.voterRecords.length, 0);
   assert.equal(voteNone1.data?.anonymousVoterHashes?.length, 1);
   assert.equal(voteNone1.data?.options[0].votes, 1);
 
-  const voteNoneDup = votePoll(voteNone1.state, { pollId, userId: 'member-1', optionId: optA });
+  const voteNoneDup = votePoll(
+    voteNone1.state,
+    { pollId, userId: 'member-1', optionId: optA },
+    '2026-12-13T10:08:01.000Z',
+  );
   assert.equal(voteNoneDup.ok, true);
   assert.equal(voteNoneDup.data?.options[0].votes, 1);
   assert.equal(voteNoneDup.data?.anonymousVoterHashes?.length, 1);
 
-  const voteNoneSwitch = votePoll(voteNone1.state, { pollId, userId: 'member-1', optionId: optB });
+  const voteNoneSwitch = votePoll(
+    voteNone1.state,
+    { pollId, userId: 'member-1', optionId: optB },
+    '2026-12-13T10:08:02.000Z',
+  );
   assert.equal(voteNoneSwitch.ok, true);
   assert.equal(voteNoneSwitch.data?.options[0].votes, 0);
   assert.equal(voteNoneSwitch.data?.options[1].votes, 1);
   assert.equal(voteNoneSwitch.data?.voterRecords.length, 0);
 
   // Normal user votes -> stored in voterRecords as usual
-  const voteNormal = votePoll(voteNoneSwitch.state, { pollId, userId: 'member-4', optionId: optA });
+  const voteNormal = votePoll(
+    voteNoneSwitch.state,
+    { pollId, userId: 'member-4', optionId: optA },
+    '2026-12-13T10:08:03.000Z',
+  );
   assert.equal(voteNormal.ok, true);
   assert.equal(voteNormal.data?.voterRecords.length, 1);
   assert.equal(voteNormal.data?.voterRecords[0].username, 'normal_user');
@@ -1404,6 +1423,97 @@ test('upsertGuildMembersDirectory and removeGuildMemberPresence safely cache mem
   const leftMember = left.state.members.find((m) => m.id === 'new-member-9')!;
   assert.deepEqual(leftMember.guildIds, []);
 });
+
+test('resolveConfessionReference matches #N, N, links, and message IDs while scoping by guild, and confession bans store & clear metadata', () => {
+  let state = createTestFixtureState();
+  state = {
+    ...state,
+    confessions: state.confessions.map((c) =>
+      c.number === 105
+        ? {
+            ...c,
+            discordChannelId: '123456789012345678',
+            discordMessageId: '998877665544332211',
+          }
+        : c,
+    ),
+  };
+
+  assert.equal(resolveConfessionReference(state, DEFAULT_SEED_GUILD_ID, '105')?.id, 'conf-105');
+  assert.equal(resolveConfessionReference(state, DEFAULT_SEED_GUILD_ID, '#105')?.id, 'conf-105');
+  assert.equal(resolveConfessionReference(state, DEFAULT_SEED_GUILD_ID, 'Confession #105')?.id, 'conf-105');
+  assert.equal(
+    resolveConfessionReference(
+      state,
+      DEFAULT_SEED_GUILD_ID,
+      `https://discord.com/channels/${DEFAULT_SEED_GUILD_ID}/123456789012345678/998877665544332211`,
+    )?.id,
+    'conf-105',
+  );
+  assert.equal(
+    resolveConfessionReference(state, DEFAULT_SEED_GUILD_ID, '998877665544332211')?.id,
+    'conf-105',
+  );
+  // Cross-guild links/numbers must not resolve
+  assert.equal(
+    resolveConfessionReference(
+      state,
+      '111111111111111111',
+      `https://discord.com/channels/${DEFAULT_SEED_GUILD_ID}/123456789012345678/998877665544332211`,
+    ),
+    undefined,
+  );
+  assert.equal(resolveConfessionReference(state, '111111111111111111', '#105'), undefined);
+
+  const banned = banMemberFromConfessions(
+    state,
+    {
+      guildId: DEFAULT_SEED_GUILD_ID,
+      targetUserId: 'member-3',
+      adminId: 'admin-1',
+      reason: 'Abusive post',
+      confession: {
+        number: 105,
+        content: 'Published confession for testing reports.',
+        discordChannelId: '123456789012345678',
+        discordMessageId: '998877665544332211',
+      },
+    },
+    '2026-12-14T10:00:00.000Z',
+  );
+  assert.equal(banned.ok, true);
+  const bannedStatus = getMemberGuildStatus(
+    banned.state.members.find((m) => m.id === 'member-3')!,
+    DEFAULT_SEED_GUILD_ID,
+  );
+  assert.equal(bannedStatus.confessionBanned, true);
+  assert.equal(bannedStatus.bannedConfessionNumber, 105);
+  assert.equal(bannedStatus.bannedConfessionContent, 'Published confession for testing reports.');
+
+  const deleted = deleteConfession(banned.state, {
+    confessionId: 'conf-105',
+    adminId: 'admin-1',
+    deletedBy: 'moderator',
+  });
+  assert.equal(deleted.ok, true);
+  assert.equal(deleted.data?.status, 'deleted');
+  assert.equal(deleted.data?.reviewNote, 'Deleted by moderator');
+
+  const unbanned = unbanMemberFromConfessions(deleted.state, {
+    guildId: DEFAULT_SEED_GUILD_ID,
+    targetUserId: 'member-3',
+    adminId: 'admin-1',
+  });
+  assert.equal(unbanned.ok, true);
+  const unbannedStatus = getMemberGuildStatus(
+    unbanned.state.members.find((m) => m.id === 'member-3')!,
+    DEFAULT_SEED_GUILD_ID,
+  );
+  assert.equal(unbannedStatus.confessionBanned, false);
+  assert.equal(unbannedStatus.bannedConfessionNumber, undefined);
+  assert.equal(unbannedStatus.bannedConfessionContent, undefined);
+});
+
 
 
 

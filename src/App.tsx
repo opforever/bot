@@ -72,7 +72,7 @@ export default function App() {
     botTag: null,
     clientId: null,
     guildCount: 0,
-    commandsRegistered: 12,
+    commandsRegistered: 13,
     lastSyncAt: null,
     mode: 'simulator_and_api',
   });

@@ -5,6 +5,10 @@ export interface GuildRestrictionState {
   removedFromServer: boolean;
   banReason?: string;
   bannedAt?: string;
+  bannedConfessionNumber?: number;
+  bannedConfessionContent?: string;
+  bannedConfessionChannelId?: string;
+  bannedConfessionMessageId?: string;
   removedReason?: string;
   removedAt?: string;
   warningCount: number;
@@ -22,6 +26,10 @@ export interface GuildMember {
   removedFromServer: boolean;
   banReason?: string;
   bannedAt?: string;
+  bannedConfessionNumber?: number;
+  bannedConfessionContent?: string;
+  bannedConfessionChannelId?: string;
+  bannedConfessionMessageId?: string;
   removedReason?: string;
   removedAt?: string;
   warningCount: number;

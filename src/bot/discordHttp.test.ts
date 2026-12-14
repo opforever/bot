@@ -10,6 +10,7 @@ import {
   EmbedBuilder,
   MessageFlags,
   ModalBuilder,
+  PermissionFlagsBits,
   REST,
   TextDisplayBuilder,
   TextInputBuilder,
@@ -294,6 +295,30 @@ test('Discord HTTP Interactions end-to-end: PING, Confess button/modal, Reply bu
       // Bot joined guilds list
       if (req.method === 'GET' && reqPath === '/v10/users/@me/guilds') {
         res.end(JSON.stringify([{ id: TEST_GUILD_ID, name: 'Test Server' }]));
+        return;
+      }
+
+      // Single channel message fetch (for markRemovedInGuildInternal)
+      if (req.method === 'GET' && /\/v10\/channels\/\d+\/messages\/\d+$/.test(reqPath)) {
+        const parts = reqPath.split('/');
+        const chId = parts[3];
+        const msgId = parts[5];
+        res.end(
+          JSON.stringify({
+            id: msgId,
+            channel_id: chId,
+            author: { id: TEST_APP_ID, username: 'Confessions' },
+            components: [
+              {
+                type: 1,
+                components: [
+                  { type: 2, custom_id: 'open_confess_modal', label: 'Submit Confession Anonymously', style: 1 },
+                  { type: 2, custom_id: 'open_poll_modal', label: 'Create a Poll Anonymously', style: 1 },
+                ],
+              },
+            ],
+          }),
+        );
         return;
       }
 
@@ -768,6 +793,248 @@ test('Discord HTTP Interactions end-to-end: PING, Confess button/modal, Reply bu
       ),
       false,
       'Demo seed guild IDs must not be sent PUT commands when not joined',
+    );
+
+    // 13. Staff permission enforcement: normal users (permissions: "0") are strictly blocked from all moderation/admin commands
+    const normalPerms = '0';
+    for (const cmdPayload of [
+      {
+        name: 'delete',
+        options: [{ type: 3, name: 'confession', value: '1' }],
+      },
+      {
+        name: 'confessban',
+        options: [
+          {
+            type: 1,
+            name: 'list',
+            options: [],
+          },
+        ],
+      },
+      {
+        name: 'confessunban',
+        options: [{ type: 3, name: 'confession', value: '1' }],
+      },
+      {
+        name: 'remove_member',
+        options: [{ type: 4, name: 'confession_id', value: 1 }],
+      },
+      {
+        name: 'audit',
+        options: [{ type: 4, name: 'confession_id', value: 1 }],
+      },
+      {
+        name: 'setup',
+        options: [],
+      },
+      {
+        name: 'config',
+        options: [{ type: 1, name: 'review', options: [{ type: 5, name: 'enabled', value: true }] }],
+      },
+    ]) {
+      const token = `tok-deny-${cmdPayload.name}`;
+      const denyRes = await postSignedInteraction({
+        id: `int-deny-${cmdPayload.name}`,
+        type: 2,
+        token,
+        application_id: TEST_APP_ID,
+        guild_id: TEST_GUILD_ID,
+        channel_id: TEST_CHANNEL_ID,
+        member: {
+          permissions: normalPerms,
+          user: { id: '555000000000000002', username: 'normal_member' },
+        },
+        data: cmdPayload,
+      });
+      assert.equal(denyRes.status, 200);
+      const editReq = recordedDiscordRequests.find(
+        (r) =>
+          r.method === 'PATCH' &&
+          (r.path.includes(`/${token}/messages/@original`) ||
+            r.path.includes(`/${token}/messages/%40original`)),
+      );
+      const replyText = editReq ? String(editReq.body?.content || '') : String(denyRes.json.data?.content || '');
+      assert.match(replyText, /Permission denied/i, `Expected normal user to be blocked on /${cmdPayload.name}`);
+    }
+
+    // 14. Submit a visible (non-exempt) confession #2 for /confessban confession & /delete tests
+    const submitVisibleRes = await postSignedInteraction({
+      id: 'int-vis-conf',
+      type: 5,
+      token: 'tok-vis-conf',
+      application_id: TEST_APP_ID,
+      guild_id: TEST_GUILD_ID,
+      channel_id: TEST_CHANNEL_ID,
+      member: {
+        permissions: normalPerms,
+        user: { id: '555000000000000009', username: 'bad_actor', global_name: 'Bad Actor' },
+      },
+      data: {
+        custom_id: `submit_confess_modal:${TEST_CHANNEL_ID}`,
+        components: [
+          {
+            type: 18,
+            component: { type: 4, custom_id: 'confession_body', value: 'hii' },
+          },
+        ],
+      },
+    });
+    assert.equal(submitVisibleRes.status, 200);
+    const conf2 = state.confessions.find((c) => c.content === 'hii')!;
+    assert.ok(conf2);
+    assert.ok(conf2.discordMessageId);
+
+    // 15. Moderator runs /delete on Confession #1 -> marks deleted and updates Discord embed while preserving quick-action buttons
+    const modPerms = (
+      PermissionFlagsBits.ManageMessages |
+      PermissionFlagsBits.ModerateMembers
+    ).toString();
+    const deleteRes = await postSignedInteraction({
+      id: 'int-mod-delete',
+      type: 2,
+      token: 'tok-mod-delete',
+      application_id: TEST_APP_ID,
+      guild_id: TEST_GUILD_ID,
+      channel_id: TEST_CHANNEL_ID,
+      member: {
+        permissions: modPerms,
+        user: { id: '555000000000000010', username: 'mod_staff', global_name: 'Mod Staff' },
+      },
+      data: {
+        name: 'delete',
+        options: [
+          { type: 3, name: 'confession', value: `#${createdConf.number}` },
+          { type: 3, name: 'reason', value: 'Off-topic' },
+        ],
+      },
+    });
+    assert.equal(deleteRes.status, 200);
+    assert.equal(state.confessions.find((c) => c.id === createdConf.id)?.status, 'deleted');
+    const conf1EditReq = recordedDiscordRequests.find(
+      (r) =>
+        r.method === 'PATCH' &&
+        r.path === `/v10/channels/${TEST_CHANNEL_ID}/messages/${createdConf.discordMessageId}` &&
+        Array.isArray(r.body?.embeds),
+    );
+    assert.ok(conf1EditReq, 'Expected Discord embed edit for deleted confession #1');
+    assert.equal(
+      conf1EditReq.body.embeds[0].description,
+      'This confession was removed by a server moderator.',
+    );
+
+    // 16. Moderator runs /confessban confession on Confession #2 -> bans author, removes Confession #2 embed (preserving bottom quick-action buttons), & replies ephemerally
+    const banConfRes = await postSignedInteraction({
+      id: 'int-mod-ban-conf',
+      type: 2,
+      token: 'tok-mod-ban-conf',
+      application_id: TEST_APP_ID,
+      guild_id: TEST_GUILD_ID,
+      channel_id: TEST_CHANNEL_ID,
+      member: {
+        permissions: modPerms,
+        user: { id: '555000000000000010', username: 'mod_staff', global_name: 'Mod Staff' },
+      },
+      data: {
+        name: 'confessban',
+        options: [
+          {
+            type: 1,
+            name: 'confession',
+            options: [
+              {
+                type: 3,
+                name: 'confession',
+                value: `https://discord.com/channels/${TEST_GUILD_ID}/${TEST_CHANNEL_ID}/${conf2.discordMessageId}`,
+              },
+              { type: 3, name: 'reason', value: 'Spamming' },
+            ],
+          },
+        ],
+      },
+    });
+    assert.equal(banConfRes.status, 200);
+    assert.equal(state.confessions.find((c) => c.id === conf2.id)?.status, 'deleted');
+    const conf2EditReq = recordedDiscordRequests.find(
+      (r) =>
+        r.method === 'PATCH' &&
+        r.path === `/v10/channels/${TEST_CHANNEL_ID}/messages/${conf2.discordMessageId}` &&
+        Array.isArray(r.body?.embeds),
+    );
+    assert.ok(conf2EditReq, 'Expected Discord embed edit for removed confession #2');
+    assert.equal(
+      conf2EditReq.body.embeds[0].description,
+      'This confession was removed by a server moderator.',
+    );
+    assert.ok(
+      conf2EditReq.body.components?.[0]?.components?.some(
+        (b: any) => b.custom_id === 'open_confess_modal',
+      ),
+      'Quick action buttons should remain intact on deleted bottom confession message',
+    );
+    const bannedMember = state.members.find((m) => m.id === '555000000000000009')!;
+    assert.equal(bannedMember.confessionBanned, true);
+    assert.equal(bannedMember.bannedConfessionNumber, conf2.number);
+    assert.equal(bannedMember.bannedConfessionContent, 'hii');
+    const banReplyReq = recordedDiscordRequests.find(
+      (r) =>
+        r.method === 'PATCH' &&
+        (r.path.includes('/tok-mod-ban-conf/messages/@original') ||
+          r.path.includes('/tok-mod-ban-conf/messages/%40original')),
+    );
+    assert.match(
+      String(banReplyReq?.body?.content || ''),
+      /The user who submitted \[this confession\]\(https:\/\/discord\.com\/channels\/.*\) \(.*@bad_actor.*555000000000000009.*\) can no longer post confessions on this server\./,
+    );
+
+    // 17. Moderator runs /confessban list -> returns embed with Blocked Users/Confessions (1/1), Confession #, and user details
+    const listRes = await postSignedInteraction({
+      id: 'int-mod-ban-list',
+      type: 2,
+      token: 'tok-mod-ban-list',
+      application_id: TEST_APP_ID,
+      guild_id: TEST_GUILD_ID,
+      channel_id: TEST_CHANNEL_ID,
+      member: {
+        permissions: modPerms,
+        user: { id: '555000000000000010', username: 'mod_staff', global_name: 'Mod Staff' },
+      },
+      data: {
+        name: 'confessban',
+        options: [{ type: 1, name: 'list', options: [] }],
+      },
+    });
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.json.type, 4);
+    const listEmbed = listRes.json.data.embeds[0];
+    assert.equal(listEmbed.title, 'Blocked Users/Confessions (1/1)');
+    assert.match(listEmbed.description, new RegExp(`Confession #${conf2.number}`));
+    assert.match(listEmbed.description, /Content: "hii"/);
+    assert.match(listEmbed.description, /@bad_actor/);
+    assert.match(listEmbed.description, /555000000000000009/);
+
+    // 18. Moderator runs /confessunban using confession number -> unbans member
+    const unbanRes = await postSignedInteraction({
+      id: 'int-mod-unban',
+      type: 2,
+      token: 'tok-mod-unban',
+      application_id: TEST_APP_ID,
+      guild_id: TEST_GUILD_ID,
+      channel_id: TEST_CHANNEL_ID,
+      member: {
+        permissions: modPerms,
+        user: { id: '555000000000000010', username: 'mod_staff', global_name: 'Mod Staff' },
+      },
+      data: {
+        name: 'confessunban',
+        options: [{ type: 3, name: 'confession', value: String(conf2.number) }],
+      },
+    });
+    assert.equal(unbanRes.status, 200);
+    assert.match(String(unbanRes.json.data?.content || ''), /Restored confession permissions/);
+    assert.equal(
+      state.members.find((m) => m.id === '555000000000000009')?.confessionBanned,
+      false,
     );
   } finally {
     await bot.stop();

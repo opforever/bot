@@ -45,14 +45,19 @@ const SLASH_COMMAND_LIST = [
     desc: 'Ephemerally reveals the full unmasked Discord username, numeric User ID, account age, and join date for a confession.',
   },
   {
-    cmd: '/confessban [member] [reason]',
+    cmd: '/delete <confession> [reason]',
     access: 'Admins / Mods',
-    desc: 'Blocks an abusive member from using /confess or /reply while keeping them in the server.',
+    desc: 'Deletes a specific confession by # number or message link and updates the public embed to a moderator removal notice.',
   },
   {
-    cmd: '/confessunban [member]',
+    cmd: '/confessban <user | confession | list>',
     access: 'Admins / Mods',
-    desc: 'Restores confession and reply privileges for a previously banned member.',
+    desc: 'Bans a member directly, bans the author of a specific confession (# or link, optionally removing it), or lists all banned users & confessions.',
+  },
+  {
+    cmd: '/confessunban [member] [confession]',
+    access: 'Admins / Mods',
+    desc: 'Restores confession and reply privileges by member or by confession # / link.',
   },
   {
     cmd: '/remove_member [confession_id] [reason]',

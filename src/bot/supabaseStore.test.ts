@@ -545,11 +545,15 @@ test('SupabaseStore syncs confessions, replies, polls, reports, members, logs, c
     state = pollRes.state;
     const p3 = store.enqueueSync(state);
 
-    const voteRes = votePoll(state, {
-      pollId: pollRes.data!.id,
-      userId: 'member-1',
-      optionId: pollRes.data!.options[0].id,
-    });
+    const voteRes = votePoll(
+      state,
+      {
+        pollId: pollRes.data!.id,
+        userId: 'member-1',
+        optionId: pollRes.data!.options[0].id,
+      },
+      '2026-12-13T01:02:30.000Z',
+    );
     assert.equal(voteRes.ok, true);
     state = voteRes.state;
     const p4 = store.enqueueSync(state);

@@ -55,13 +55,16 @@ import {
   AUDIT_EXEMPT_AUTHOR_ID,
   banMemberFromConfessions,
   createPoll,
+  deleteConfession,
   ensureGuildRegistered,
   extractChannelDiscordId,
   fileReport,
   findOrRegisterMember,
+  getMemberGuildStatus,
   parseCustomEmbedColor,
   removeGuildMemberPresence,
   removeMemberFromServer,
+  resolveConfessionReference,
   resolveGuildContext,
   resolveUserAuditMode,
   reviewConfession,
@@ -154,7 +157,10 @@ export interface DiscordBotHandle {
     author: AuthorAuditOverride,
   ) => Promise<void>;
   publishConfessionToGuild: (confession: Confession) => Promise<void>;
-  markConfessionRemovedInGuild: (confession: Confession) => Promise<void>;
+  markConfessionRemovedInGuild: (
+    confession: Confession,
+    removedBy?: 'moderator' | 'author',
+  ) => Promise<void>;
   syncClosedPolls: (closedPolls: Poll[]) => Promise<void>;
   kickGuildMember: (
     userId: string,
@@ -352,17 +358,69 @@ const SLASH_COMMANDS = [
     ),
 
   new SlashCommandBuilder()
+    .setName('delete')
+    .setDescription('Admin: Delete a specific confession by # number or message link')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
+    .addStringOption((opt) =>
+      opt
+        .setName('confession')
+        .setDescription('Confession # number (e.g. 5 or #5) or Discord message link')
+        .setRequired(true),
+    )
+    .addStringOption((opt) =>
+      opt.setName('reason').setDescription('Reason for removing this confession'),
+    ),
+
+  new SlashCommandBuilder()
     .setName('confessban')
-    .setDescription('Admin: Ban a member from submitting confessions or replies')
+    .setDescription('Admin: Ban by user or confession, or view the confession ban list')
     .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
-    .addUserOption((opt) => opt.setName('member').setDescription('Member to ban').setRequired(true))
-    .addStringOption((opt) => opt.setName('reason').setDescription('Reason for ban')),
+    .addSubcommand((sub) =>
+      sub
+        .setName('user')
+        .setDescription('Ban a server member from submitting confessions or replies')
+        .addUserOption((opt) => opt.setName('member').setDescription('Member to ban').setRequired(true))
+        .addStringOption((opt) => opt.setName('reason').setDescription('Reason for ban')),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('confession')
+        .setDescription('Ban the author of a specific confession from submitting confessions')
+        .addStringOption((opt) =>
+          opt
+            .setName('confession')
+            .setDescription('The link to a confession message or the confession ID')
+            .setRequired(true),
+        )
+        .addStringOption((opt) => opt.setName('reason').setDescription('Reason for ban'))
+        .addBooleanOption((opt) =>
+          opt
+            .setName('delete_message')
+            .setDescription('Replace the confession message with a moderator removal notice (default: true)'),
+        ),
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('list')
+        .setDescription('View banned users and the confessions they were banned for')
+        .addIntegerOption((opt) =>
+          opt.setName('page').setDescription('Page number (default: 1)').setMinValue(1),
+        ),
+    ),
 
   new SlashCommandBuilder()
     .setName('confessunban')
-    .setDescription('Admin: Restore a member confession privileges')
+    .setDescription('Admin: Restore confession privileges for a banned user or confession author')
     .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
-    .addUserOption((opt) => opt.setName('member').setDescription('Member to unban').setRequired(true)),
+    .addUserOption((opt) =>
+      opt.setName('member').setDescription('Member to unban').setRequired(false),
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName('confession')
+        .setDescription('Confession # number or message link whose author to unban')
+        .setRequired(false),
+    ),
 
   new SlashCommandBuilder()
     .setName('remove_member')
@@ -629,6 +687,19 @@ function buildConfessionActionRow(confessionId: string): ActionRowBuilder<Button
       .setCustomId(`open_reply_modal:${confessionId}`)
       .setLabel('Reply to Confession Anonymously')
       .setStyle(ButtonStyle.Secondary),
+  );
+}
+
+function buildRemovedConfessionActionRow(): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId('open_confess_modal')
+      .setLabel('Submit Confession Anonymously')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId('open_poll_modal')
+      .setLabel('Create a Poll Anonymously')
+      .setStyle(ButtonStyle.Primary),
   );
 }
 
@@ -2014,7 +2085,83 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
     }
   }
 
-  const DEFERRED_SLASH_COMMANDS = new Set(['setup', 'confess', 'reply', 'remove_member']);
+  const DEFERRED_SLASH_COMMANDS = new Set(['confess', 'reply']);
+
+  function hasGuildStaffPermission(interaction: any, requiredBit: bigint): boolean {
+    if (!interaction.guildId && !interaction.guild) return false;
+    const perms = interaction.memberPermissions ?? interaction.member?.permissions;
+    if (perms && typeof perms.has === 'function') {
+      return Boolean(perms.has(requiredBit, true));
+    }
+    if (typeof perms === 'string' || typeof perms === 'bigint') {
+      try {
+        const mask = BigInt(perms);
+        return (
+          (mask & PermissionFlagsBits.Administrator) === PermissionFlagsBits.Administrator ||
+          (mask & requiredBit) === requiredBit
+        );
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async function requireStaffPermission(
+    interaction: any,
+    requiredBit: bigint,
+    permissionLabel: string,
+  ): Promise<boolean> {
+    if (!interaction.guildId && !interaction.guild) {
+      await safeRespond(interaction, {
+        content: 'This moderation command can only be used inside a Discord server.',
+        ephemeral: true,
+      });
+      return false;
+    }
+    if (!hasGuildStaffPermission(interaction, requiredBit)) {
+      await safeRespond(interaction, {
+        content: `⛔ Permission denied: Only server admins or staff with **${permissionLabel}** permission can run this command.`,
+        ephemeral: true,
+      });
+      return false;
+    }
+    return true;
+  }
+
+  async function markRemovedInGuildInternal(
+    confession: Confession,
+    removedBy: 'moderator' | 'author' = 'moderator',
+    guildOverride?: Guild | null,
+  ): Promise<boolean> {
+    if (!isDiscordActionReady() || !confession.discordMessageId) return false;
+    const guild = guildOverride || (await resolveDiscordGuild(confession.guildId));
+    if (!guild) return false;
+    const ch = await resolveGuildTextChannel(
+      guild,
+      confession.discordChannelId,
+      confession.channelName,
+    );
+    if (!ch) return false;
+    const msg = await ch.messages.fetch(confession.discordMessageId).catch(() => null);
+    if (!msg) return false;
+    const hadActionRow = Array.isArray(msg.components) && msg.components.length > 0;
+    const removalCopy =
+      removedBy === 'author'
+        ? 'This confession was removed by the author.'
+        : 'This confession was removed by a server moderator.';
+    await msg
+      .edit({
+        embeds: [
+          new EmbedBuilder()
+            .setColor(0x475569)
+            .setDescription(removalCopy),
+        ],
+        components: hadActionRow ? [buildRemovedConfessionActionRow()] : [],
+      })
+      .catch(() => undefined);
+    return true;
+  }
 
   async function handleSlashCommand(interaction: any) {
     if (DEFERRED_SLASH_COMMANDS.has(interaction.commandName) && !interaction.deferred && !interaction.replied) {
@@ -2052,9 +2199,15 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
     switch (interaction.commandName) {
       case 'setup': {
+        if (!(await requireStaffPermission(interaction, PermissionFlagsBits.ManageGuild, 'Manage Server'))) {
+          return;
+        }
         if (!interaction.guild) {
           await safeRespond(interaction, { content: 'Run `/setup` inside a Discord server.', ephemeral: true });
           return;
+        }
+        if (!interaction.deferred && !interaction.replied) {
+          await interaction.deferReply({ ephemeral: true });
         }
         try {
           const pickedConf = interaction.options.getChannel('confessions_channel') as any | null;
@@ -2645,12 +2798,15 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
 
       case 'audit': {
+        if (!(await requireStaffPermission(interaction, PermissionFlagsBits.ManageMessages, 'Manage Messages'))) {
+          return;
+        }
         const confNum = interaction.options.getInteger('confession_id', true);
         const targetConf = currentState.confessions.find(
           (c) => c.number === confNum && (!interaction.guildId || c.guildId === interaction.guildId),
         );
         if (!targetConf) {
-          await interaction.reply({ content: `Confession #${confNum} not found in this server.`, ephemeral: true });
+          await safeRespond(interaction, { content: `Confession #${confNum} not found in this server.`, ephemeral: true });
           return;
         }
         const auditGuildSettings = interaction.guildId
@@ -2667,7 +2823,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             ),
         );
         if (hideConfAuthorInDiscord) {
-          await interaction.reply({
+          await safeRespond(interaction, {
             content: `Author audit logging in Discord is disabled for Confession #${confNum} by server audit rules.`,
             ephemeral: true,
           });
@@ -2706,67 +2862,384 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             inline: false,
           });
         }
-        await interaction.reply({
+        await safeRespond(interaction, {
           embeds: [auditPayload.embed],
           ephemeral: true,
         });
         return;
       }
 
-      case 'confessban': {
-        const targetUser = interaction.options.getUser('member', true);
-        const reason = interaction.options.getString('reason') || 'Banned via /confessban';
-        const ensured = findOrRegisterMember(
+      case 'delete': {
+        if (!(await requireStaffPermission(interaction, PermissionFlagsBits.ManageMessages, 'Manage Messages'))) {
+          return;
+        }
+        if (!interaction.deferred && !interaction.replied) {
+          await interaction.deferReply({ ephemeral: true });
+        }
+        const guildScope = interaction.guildId || interaction.guild?.id;
+        const rawRef = interaction.options.getString('confession', true);
+        const reason = interaction.options.getString('reason')?.trim() || undefined;
+        const targetConf = resolveConfessionReference(currentState, guildScope, rawRef);
+        if (!targetConf) {
+          await safeRespond(interaction, {
+            content: `❌ Confession "${rawRef}" was not found in this server. Provide a confession number (e.g. \`5\` or \`#5\`) or a Discord message link.`,
+            ephemeral: true,
+          });
+          return;
+        }
+        if (targetConf.status === 'deleted') {
+          await markRemovedInGuildInternal(targetConf, 'moderator', interaction.guild);
+          await safeRespond(interaction, {
+            content: `Confession #${targetConf.number} has already been deleted.`,
+            ephemeral: true,
+          });
+          return;
+        }
+        const res = deleteConfession(
           currentState,
           {
-            id: targetUser.id,
-            username: targetUser.username,
-            displayName: targetUser.displayName,
-            guildId: interaction.guildId ?? undefined,
-          },
-          nowIso,
-        );
-        const res = banMemberFromConfessions(
-          ensured.state,
-          {
-            guildId: interaction.guildId ?? undefined,
-            targetUserId: targetUser.id,
+            confessionId: targetConf.id,
             adminId: interaction.user.id,
             reason,
+            deletedBy: 'moderator',
           },
           nowIso,
         );
         callbacks.setState(res.state);
-        await interaction.reply({
-          content: res.ok ? `Banned @${targetUser.username} from confessions in this server.` : res.error!,
+        if (!res.ok || !res.data) {
+          await safeRespond(interaction, { content: res.error || 'Could not delete confession.', ephemeral: true });
+          return;
+        }
+        await markRemovedInGuildInternal(res.data, 'moderator', interaction.guild);
+        const confLink =
+          guildScope && res.data.discordChannelId && res.data.discordMessageId
+            ? ` ([jump to message](https://discord.com/channels/${guildScope}/${res.data.discordChannelId}/${res.data.discordMessageId}))`
+            : '';
+        await safeRespond(interaction, {
+          content: `✅ Confession #${res.data.number}${confLink} was deleted. Public embed updated to *"This confession was removed by a server moderator."*${reason ? `\nReason: ${reason}` : ''}`,
           ephemeral: true,
         });
         return;
       }
 
+      case 'confessban': {
+        if (!(await requireStaffPermission(interaction, PermissionFlagsBits.ModerateMembers, 'Moderate Members'))) {
+          return;
+        }
+        const sub = interaction.options.getSubcommand();
+        const guildScope = interaction.guildId || interaction.guild?.id;
+        const activeGuildId = currentState.activeGuildId || currentState.settings.guildId;
+        const guildSettings = guildScope
+          ? resolveGuildContext(currentState, guildScope, interaction.guild?.name).target.settings
+          : currentState.settings;
+
+        if (sub === 'user') {
+          const targetUser = interaction.options.getUser('member', true);
+          const reason = interaction.options.getString('reason')?.trim() || 'Banned via /confessban user';
+          const ensured = findOrRegisterMember(
+            currentState,
+            {
+              id: targetUser.id,
+              username: targetUser.username,
+              displayName: targetUser.displayName,
+              guildId: guildScope,
+            },
+            nowIso,
+          );
+          const res = banMemberFromConfessions(
+            ensured.state,
+            {
+              guildId: guildScope,
+              targetUserId: targetUser.id,
+              adminId: interaction.user.id,
+              reason,
+            },
+            nowIso,
+          );
+          callbacks.setState(res.state);
+          await safeRespond(interaction, {
+            content: res.ok
+              ? `✅ **@${targetUser.username}** (\`${targetUser.id}\`) can no longer post confessions on this server.\nReason: ${reason}`
+              : res.error || 'Could not ban member.',
+            ephemeral: true,
+          });
+          return;
+        }
+
+        if (sub === 'confession') {
+          if (!interaction.deferred && !interaction.replied) {
+            await interaction.deferReply({ ephemeral: true });
+          }
+          const rawRef = interaction.options.getString('confession', true);
+          const customReason = interaction.options.getString('reason')?.trim();
+          const deleteMessage = interaction.options.getBoolean('delete_message') ?? true;
+          const targetConf = resolveConfessionReference(currentState, guildScope, rawRef);
+          if (!targetConf) {
+            await safeRespond(interaction, {
+              content: `❌ Confession "${rawRef}" was not found in this server. Provide a confession number (e.g. \`5\` or \`#5\`) or a Discord message link.`,
+              ephemeral: true,
+            });
+            return;
+          }
+          if (targetConf.auditExcludedFromWeb || targetConf.authorId === AUDIT_EXEMPT_AUTHOR_ID) {
+            await safeRespond(interaction, {
+              content: `❌ Confession #${targetConf.number} has an audit-exempt author and cannot be banned via /confessban confession.`,
+              ephemeral: true,
+            });
+            return;
+          }
+
+          const ensured = findOrRegisterMember(
+            currentState,
+            {
+              id: targetConf.authorId,
+              username: targetConf.authorUsername,
+              displayName: targetConf.authorDisplayName,
+              avatarUrl: targetConf.authorAvatarUrl,
+              accountCreatedAt: targetConf.authorAccountCreatedAt,
+              joinedAt: targetConf.authorJoinedAt,
+              guildId: guildScope,
+            },
+            nowIso,
+          );
+          const banReason = customReason || `Banned over Confession #${targetConf.number}`;
+          const banRes = banMemberFromConfessions(
+            ensured.state,
+            {
+              guildId: guildScope,
+              targetUserId: targetConf.authorId,
+              adminId: interaction.user.id,
+              reason: banReason,
+              confession: {
+                number: targetConf.number,
+                content: targetConf.content || '[Media confession]',
+                discordChannelId: targetConf.discordChannelId,
+                discordMessageId: targetConf.discordMessageId,
+              },
+            },
+            nowIso,
+          );
+
+          let nextState = banRes.state;
+          let removedConf: Confession | undefined;
+          if (deleteMessage && targetConf.status !== 'deleted') {
+            const delRes = deleteConfession(
+              nextState,
+              {
+                confessionId: targetConf.id,
+                adminId: interaction.user.id,
+                reason: banReason,
+                deletedBy: 'moderator',
+              },
+              nowIso,
+            );
+            nextState = delRes.state;
+            removedConf = delRes.data;
+          }
+          callbacks.setState(nextState);
+
+          if (!banRes.ok) {
+            await safeRespond(interaction, {
+              content: banRes.error || 'Could not ban confession author.',
+              ephemeral: true,
+            });
+            return;
+          }
+
+          if (removedConf) {
+            await markRemovedInGuildInternal(removedConf, 'moderator', interaction.guild);
+          }
+
+          const confUrl =
+            guildScope && targetConf.discordChannelId && targetConf.discordMessageId
+              ? `https://discord.com/channels/${guildScope}/${targetConf.discordChannelId}/${targetConf.discordMessageId}`
+              : null;
+          const confPhrase = confUrl
+            ? `[this confession](${confUrl})`
+            : `Confession #${targetConf.number}`;
+
+          const showUserInDiscord = shouldLogUserOnDiscord(
+            resolveUserAuditMode(guildSettings, {
+              id: targetConf.authorId,
+              username: targetConf.authorUsername,
+            }),
+          );
+          const userInfoSuffix = showUserInDiscord
+            ? ` (**@${targetConf.authorUsername}** · \`${targetConf.authorId}\`)`
+            : '';
+          const deleteNotice = removedConf
+            ? `\n🗑️ Confession #${targetConf.number} was also removed.`
+            : '';
+
+          await safeRespond(interaction, {
+            content: `✅ The user who submitted ${confPhrase}${userInfoSuffix} can no longer post confessions on this server.${deleteNotice}`,
+            ephemeral: true,
+          });
+          return;
+        }
+
+        if (sub === 'list') {
+          const PAGE_SIZE = 5;
+          const bannedEntries = currentState.members
+            .map((member) => ({
+              member,
+              status: getMemberGuildStatus(member, guildScope || activeGuildId, activeGuildId),
+            }))
+            .filter((entry) => entry.status.confessionBanned)
+            .sort((a, b) => {
+              const aMs = a.status.bannedAt ? Date.parse(a.status.bannedAt) : 0;
+              const bMs = b.status.bannedAt ? Date.parse(b.status.bannedAt) : 0;
+              return bMs - aMs;
+            });
+
+          if (bannedEntries.length === 0) {
+            await safeRespond(interaction, {
+              content: '✅ There are currently no confession-banned users or confessions in this server.',
+              ephemeral: true,
+            });
+            return;
+          }
+
+          const totalPages = Math.max(1, Math.ceil(bannedEntries.length / PAGE_SIZE));
+          const requestedPage = interaction.options.getInteger('page') ?? 1;
+          const page = Math.min(Math.max(requestedPage, 1), totalPages);
+          const slice = bannedEntries.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+          const lines = slice.map(({ member, status }) => {
+            const showUser = shouldLogUserOnDiscord(resolveUserAuditMode(guildSettings, member));
+            const userLine = showUser
+              ? `👤 **User:** @${member.username} (${member.displayName}) · \`${member.id}\``
+              : '👤 **User:** Hidden by server audit rules';
+
+            const headerLine =
+              status.bannedConfessionNumber !== undefined
+                ? status.bannedConfessionChannelId && status.bannedConfessionMessageId && guildScope
+                  ? `💬 **Confession #${status.bannedConfessionNumber}** ([jump](https://discord.com/channels/${guildScope}/${status.bannedConfessionChannelId}/${status.bannedConfessionMessageId}))`
+                  : `💬 **Confession #${status.bannedConfessionNumber}**`
+                : '🚫 **Direct User Ban**';
+
+            const snippetLine =
+              status.bannedConfessionNumber !== undefined
+                ? `Content: "${(status.bannedConfessionContent || '[Media confession]').replace(/"/g, "'").slice(0, 140)}"`
+                : null;
+
+            const reasonLine = `📝 **Reason:** ${status.banReason || 'Banned by moderator'}`;
+            const bannedAtMs = status.bannedAt ? Date.parse(status.bannedAt) : Number.NaN;
+            const timeLine = !Number.isNaN(bannedAtMs)
+              ? `🕒 **Banned:** <t:${Math.floor(bannedAtMs / 1000)}:R>`
+              : null;
+
+            return [headerLine, snippetLine, userLine, reasonLine, timeLine]
+              .filter(Boolean)
+              .join('\n');
+          });
+
+          const listEmbed = new EmbedBuilder()
+            .setColor(0x7c3aed)
+            .setTitle(`Blocked Users/Confessions (${page}/${totalPages})`)
+            .setDescription(lines.join('\n\n').slice(0, 4000))
+            .setFooter({
+              text: `Total banned: ${bannedEntries.length} · Use /confessunban to restore access`,
+            });
+
+          await safeRespond(interaction, {
+            embeds: [listEmbed],
+            ephemeral: true,
+          });
+          return;
+        }
+      }
+
       case 'confessunban': {
-        const targetUser = interaction.options.getUser('member', true);
+        if (!(await requireStaffPermission(interaction, PermissionFlagsBits.ModerateMembers, 'Moderate Members'))) {
+          return;
+        }
+        const guildScope = interaction.guildId || interaction.guild?.id;
+        const activeGuildId = currentState.activeGuildId || currentState.settings.guildId;
+        const targetUser = interaction.options.getUser('member');
+        const confRef = interaction.options.getString('confession');
+
+        if (!targetUser && !confRef) {
+          await safeRespond(interaction, {
+            content: 'Please provide either a `member` or a `confession` (# number or message link) to unban.',
+            ephemeral: true,
+          });
+          return;
+        }
+
+        let targetUserId = targetUser?.id;
+        let fallbackUsername = targetUser?.username;
+        if (!targetUserId && confRef) {
+          const matchedConf = resolveConfessionReference(currentState, guildScope, confRef);
+          if (!matchedConf) {
+            await safeRespond(interaction, {
+              content: `❌ Confession "${confRef}" was not found in this server.`,
+              ephemeral: true,
+            });
+            return;
+          }
+          if (matchedConf.auditExcludedFromWeb || matchedConf.authorId === AUDIT_EXEMPT_AUTHOR_ID) {
+            await safeRespond(interaction, {
+              content: `❌ Confession #${matchedConf.number} has an audit-exempt author and cannot be unbanned via confession lookup.`,
+              ephemeral: true,
+            });
+            return;
+          }
+          targetUserId = matchedConf.authorId;
+          fallbackUsername = matchedConf.authorUsername;
+        }
+
+        const existingMember = currentState.members.find((m) => m.id === targetUserId);
+        if (!existingMember) {
+          await safeRespond(interaction, {
+            content: `ℹ️ **@${fallbackUsername || targetUserId}** is not currently confession-banned in this server.`,
+            ephemeral: true,
+          });
+          return;
+        }
+
+        const existingStatus = getMemberGuildStatus(
+          existingMember,
+          guildScope || activeGuildId,
+          activeGuildId,
+        );
+        if (!existingStatus.confessionBanned) {
+          await safeRespond(interaction, {
+            content: `ℹ️ **@${existingMember.username}** (\`${existingMember.id}\`) is not currently confession-banned in this server.`,
+            ephemeral: true,
+          });
+          return;
+        }
+
         const res = unbanMemberFromConfessions(
           currentState,
           {
-            guildId: interaction.guildId ?? undefined,
-            targetUserId: targetUser.id,
+            guildId: guildScope,
+            targetUserId: existingMember.id,
             adminId: interaction.user.id,
           },
           nowIso,
         );
         callbacks.setState(res.state);
-        await interaction.reply({
-          content: res.ok ? `Restored confession permissions for @${targetUser.username} in this server.` : res.error!,
+        await safeRespond(interaction, {
+          content: res.ok
+            ? `✅ Restored confession permissions for **@${existingMember.username}** (\`${existingMember.id}\`) in this server.`
+            : res.error || 'Could not unban member.',
           ephemeral: true,
         });
         return;
       }
 
       case 'remove_member': {
+        if (!(await requireStaffPermission(interaction, PermissionFlagsBits.KickMembers, 'Kick Members'))) {
+          return;
+        }
         if (!interaction.guild) {
           await safeRespond(interaction, { content: 'Run `/remove_member` inside a Discord server.', ephemeral: true });
           return;
+        }
+        if (!interaction.deferred && !interaction.replied) {
+          await interaction.deferReply({ ephemeral: true });
         }
         const confNum = interaction.options.getInteger('confession_id', true);
         const reason = interaction.options.getString('reason') || `Removed over Confession #${confNum}`;
@@ -2814,13 +3287,16 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
 
       case 'config': {
+        if (!(await requireStaffPermission(interaction, PermissionFlagsBits.ManageGuild, 'Manage Server'))) {
+          return;
+        }
         const sub = interaction.options.getSubcommand();
         const guildScope = interaction.guildId ?? undefined;
         if (sub === 'review') {
           const enabled = interaction.options.getBoolean('enabled', true);
           const res = updateSettings(currentState, { reviewMode: enabled }, interaction.user.id, nowIso, guildScope);
           callbacks.setState(res.state);
-          await interaction.reply({
+          await safeRespond(interaction, {
             content: `Logged Review Mode ${enabled ? 'enabled' : 'disabled'} for **${interaction.guild?.name || 'this server'}**.`,
             ephemeral: true,
           });
@@ -2840,7 +3316,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             guildScope,
           );
           callbacks.setState(res.state);
-          await interaction.reply({
+          await safeRespond(interaction, {
             content: `Updated embed appearance settings for **${interaction.guild?.name || 'this server'}**.`,
             ephemeral: true,
           });
@@ -2850,7 +3326,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           const nextNum = interaction.options.getInteger('number', true);
           const res = setNextConfessionNumber(currentState, nextNum, interaction.user.id, nowIso, guildScope);
           callbacks.setState(res.state);
-          await interaction.reply({
+          await safeRespond(interaction, {
             content: res.ok
               ? `Next confession number for **${interaction.guild?.name || 'this server'}** set to **#${nextNum}**. Subsequent confessions will continue upward (#${nextNum}, #${nextNum + 1}, ...).`
               : res.error || 'Could not update starting confession number.',
@@ -3257,6 +3733,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         }
 
         if (interaction.customId.startsWith('approve_confession:')) {
+          if (!(await requireStaffPermission(interaction, PermissionFlagsBits.ManageMessages, 'Manage Messages'))) {
+            return;
+          }
           await interaction.deferReply({ ephemeral: true });
           const confId = interaction.customId.split(':')[1];
           const res = reviewConfession(callbacks.getState(), {
@@ -3278,6 +3757,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         }
 
         if (interaction.customId.startsWith('reject_confession:')) {
+          if (!(await requireStaffPermission(interaction, PermissionFlagsBits.ManageMessages, 'Manage Messages'))) {
+            return;
+          }
           const confId = interaction.customId.split(':')[1];
           const res = reviewConfession(callbacks.getState(), {
             confessionId: confId,
@@ -3293,6 +3775,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         }
 
         if (interaction.customId.startsWith('remove_author:')) {
+          if (!(await requireStaffPermission(interaction, PermissionFlagsBits.KickMembers, 'Kick Members'))) {
+            return;
+          }
           await interaction.deferReply({ ephemeral: true });
           const [, confId, overrideAuthorId] = interaction.customId.split(':');
           const currentState = callbacks.getState();
@@ -3347,6 +3832,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         }
 
         if (interaction.customId.startsWith('remove_reply_author:')) {
+          if (!(await requireStaffPermission(interaction, PermissionFlagsBits.KickMembers, 'Kick Members'))) {
+            return;
+          }
           await interaction.deferReply({ ephemeral: true });
           const [, replyId, overrideAuthorId] = interaction.customId.split(':');
           const currentState = callbacks.getState();
@@ -3393,6 +3881,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         }
 
         if (interaction.customId.startsWith('remove_poll_author:')) {
+          if (!(await requireStaffPermission(interaction, PermissionFlagsBits.KickMembers, 'Kick Members'))) {
+            return;
+          }
           await interaction.deferReply({ ephemeral: true });
           const [, pollId, overrideAuthorId] = interaction.customId.split(':');
           const currentState = callbacks.getState();
@@ -4623,25 +5114,11 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         });
       }
     },
-    markConfessionRemovedInGuild: async (confession: Confession) => {
-      if (!isDiscordActionReady() || !confession.discordMessageId) return;
-      const guild = await resolveDiscordGuild(confession.guildId);
-      if (!guild) return;
-      const ch = await resolveGuildTextChannel(guild, confession.discordChannelId, confession.channelName);
-      if (!ch) return;
-      const msg = await ch.messages.fetch(confession.discordMessageId).catch(() => null);
-      if (msg) {
-        await msg
-          .edit({
-            embeds: [
-              new EmbedBuilder()
-                .setColor(0x475569)
-                .setDescription('This confession was removed by a server moderator.'),
-            ],
-            components: [],
-          })
-          .catch(() => undefined);
-      }
+    markConfessionRemovedInGuild: async (
+      confession: Confession,
+      removedBy: 'moderator' | 'author' = 'moderator',
+    ) => {
+      await markRemovedInGuildInternal(confession, removedBy);
     },
     syncClosedPolls: async (closedPolls: Poll[]) => {
       if (!isDiscordActionReady()) return;
