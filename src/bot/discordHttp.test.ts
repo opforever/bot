@@ -17,7 +17,7 @@ import {
   TextInputStyle,
 } from 'discord.js';
 import express from 'express';
-import { startDiscordBot } from './discordClient';
+import { buildScheduledPromptEmbed, startDiscordBot } from './discordClient';
 import {
   createHttpInteractionBridge,
   serializeDiscordPayload,
@@ -1104,6 +1104,109 @@ test('Discord HTTP Interactions end-to-end: PING, Confess button/modal, Reply bu
       (r) => r.method === 'POST' && r.path === `/v10/channels/${TEST_CHANNEL_ID}/messages`,
     ).length;
     assert.equal(postsAfterSecond, postsBeforeResults + 1);
+
+    // 20. Scheduled AI Prompt publishing + Reply Anonymously button -> modal -> thread reply + audit log
+    const nsfwEmbed = buildScheduledPromptEmbed({
+      id: 'prompt-e2e-1',
+      guildId: TEST_GUILD_ID,
+      number: 1,
+      question: 'What is your wildest consensual late-night story?',
+      spiceTag: 'nsfw',
+      channelId: `ch-${TEST_CHANNEL_ID}`,
+      channelName: '#confessions',
+      discordChannelId: TEST_CHANNEL_ID,
+      repliesCount: 0,
+      createdAt: new Date().toISOString(),
+      model: 'deepseek-v4.1-flash:free',
+    }).toJSON();
+    assert.match(String(nsfwEmbed.title), /18\+ NSFW/);
+    assert.equal(nsfwEmbed.color, 0xe11d48);
+
+    const e2ePrompt = {
+      id: 'prompt-e2e-1',
+      guildId: TEST_GUILD_ID,
+      number: 1,
+      question: 'What is your wildest consensual late-night story?',
+      spiceTag: 'nsfw' as const,
+      channelId: `ch-${TEST_CHANNEL_ID}`,
+      channelName: '#confessions',
+      discordChannelId: TEST_CHANNEL_ID,
+      repliesCount: 0,
+      createdAt: new Date().toISOString(),
+      model: 'deepseek-v4.1-flash:free',
+    };
+    state = { ...state, postedPrompts: [e2ePrompt] };
+
+    const pubPromptRes = await bot.publishScheduledPrompt(e2ePrompt);
+    assert.equal(pubPromptRes.ok, true);
+    assert.ok(pubPromptRes.discordMessageId);
+    state = {
+      ...state,
+      postedPrompts: state.postedPrompts!.map((p) =>
+        p.id === e2ePrompt.id
+          ? { ...p, discordMessageId: pubPromptRes.discordMessageId, discordChannelId: pubPromptRes.discordChannelId }
+          : p,
+      ),
+    };
+    const promptPostReq = recordedDiscordRequests.find(
+      (r) =>
+        r.method === 'POST' &&
+        r.path === `/v10/channels/${TEST_CHANNEL_ID}/messages` &&
+        Array.isArray(r.body?.components) &&
+        r.body.components[0]?.components?.some(
+          (b: any) => b.custom_id === 'open_prompt_reply_modal:prompt-e2e-1',
+        ),
+    );
+    assert.ok(promptPostReq, 'Expected scheduled prompt message with Reply Anonymously button');
+
+    // Click "Reply Anonymously" button on the prompt
+    const openPromptReplyRes = await postSignedInteraction({
+      id: 'int-prompt-reply-btn',
+      type: 3,
+      token: 'tok-prompt-reply-btn',
+      application_id: TEST_APP_ID,
+      guild_id: TEST_GUILD_ID,
+      channel_id: TEST_CHANNEL_ID,
+      member: { user: { id: '555000000000000002', username: 'normal_member' } },
+      data: { component_type: 2, custom_id: 'open_prompt_reply_modal:prompt-e2e-1' },
+    });
+    assert.equal(openPromptReplyRes.status, 200);
+    assert.equal(openPromptReplyRes.json.type, 9);
+    assert.equal(openPromptReplyRes.json.data.title, 'Reply to Question #1');
+    assert.equal(openPromptReplyRes.json.data.custom_id, 'submit_prompt_reply_modal:prompt-e2e-1');
+
+    // Submit reply modal -> increments repliesCount & posts into thread
+    const modLogsBeforePromptReply = recordedDiscordRequests.filter(
+      (r) => r.method === 'POST' && r.path === `/v10/channels/${TEST_MOD_CHANNEL_ID}/messages`,
+    ).length;
+    const submitPromptReplyRes = await postSignedInteraction({
+      id: 'int-prompt-reply-submit',
+      type: 5,
+      token: 'tok-prompt-reply-submit',
+      application_id: TEST_APP_ID,
+      guild_id: TEST_GUILD_ID,
+      channel_id: TEST_CHANNEL_ID,
+      member: { user: { id: '555000000000000002', username: 'normal_member' } },
+      data: {
+        custom_id: 'submit_prompt_reply_modal:prompt-e2e-1',
+        components: [
+          {
+            type: 18,
+            component: {
+              type: 4,
+              custom_id: 'reply_body',
+              value: 'Sneaking onto the rooftop at 2am with music.',
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(submitPromptReplyRes.status, 200);
+    assert.equal(state.postedPrompts?.find((p) => p.id === 'prompt-e2e-1')?.repliesCount, 1);
+    const modLogsAfterPromptReply = recordedDiscordRequests.filter(
+      (r) => r.method === 'POST' && r.path === `/v10/channels/${TEST_MOD_CHANNEL_ID}/messages`,
+    ).length;
+    assert.equal(modLogsAfterPromptReply, modLogsBeforePromptReply + 1);
   } finally {
     await bot.stop();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));

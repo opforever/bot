@@ -27,7 +27,10 @@ import type {
   ModerationLog,
   Poll,
   PollVoteVisibility,
+  PostedPromptRecord,
+  PromptSpiceLevel,
   Report,
+  ScheduledPromptSettings,
   UserAuditLogMode,
 } from './types.js';
 
@@ -2297,6 +2300,15 @@ export function updateSettings(
       ? sanitizeAuditLogRules(partial.auditLogRules, nowIso)
       : targetGuild.settings.auditLogRules;
 
+  const sanitizedPrompts =
+    partial.scheduledPrompts !== undefined
+      ? sanitizeScheduledPromptSettings(
+          partial.scheduledPrompts,
+          targetGuild.settings.scheduledPrompts,
+          nowIso,
+        )
+      : targetGuild.settings.scheduledPrompts;
+
   const nextSettings: BotSettings = {
     ...targetGuild.settings,
     ...partial,
@@ -2306,6 +2318,7 @@ export function updateSettings(
         ? partial.channels
         : targetGuild.settings.channels,
     ...(sanitizedRules !== undefined ? { auditLogRules: sanitizedRules } : {}),
+    ...(sanitizedPrompts !== undefined ? { scheduledPrompts: sanitizedPrompts } : {}),
   };
 
   const admin = prevState.members.find((m) => m.id === adminId);
@@ -2387,4 +2400,388 @@ export function setNextConfessionNumber(
   };
 }
 
+export const MIN_PROMPT_INTERVAL_MINUTES = 15;
+export const MAX_PROMPT_INTERVAL_MINUTES = 10_080; // 7 days
+export const DEFAULT_PROMPT_INTERVAL_MINUTES = 60; // hourly
+export const VALID_PROMPT_SPICE_LEVELS: ReadonlySet<PromptSpiceLevel> = new Set([
+  'mixed',
+  'normal',
+  'pg13',
+  'nsfw',
+]);
 
+export function sanitizeScheduledPromptSettings(
+  raw: Partial<ScheduledPromptSettings> | undefined,
+  previous?: ScheduledPromptSettings,
+  nowIso: string = new Date().toISOString(),
+): ScheduledPromptSettings {
+  const enabled = typeof raw?.enabled === 'boolean' ? raw.enabled : Boolean(previous?.enabled);
+  const rawInterval = Number(raw?.intervalMinutes ?? previous?.intervalMinutes ?? DEFAULT_PROMPT_INTERVAL_MINUTES);
+  const intervalMinutes = Number.isFinite(rawInterval)
+    ? Math.max(MIN_PROMPT_INTERVAL_MINUTES, Math.min(MAX_PROMPT_INTERVAL_MINUTES, Math.round(rawInterval)))
+    : DEFAULT_PROMPT_INTERVAL_MINUTES;
+  const rawSpice = raw?.spiceLevel ?? previous?.spiceLevel ?? 'mixed';
+  const spiceLevel: PromptSpiceLevel = VALID_PROMPT_SPICE_LEVELS.has(rawSpice) ? rawSpice : 'mixed';
+  const channelId =
+    raw && 'channelId' in raw
+      ? raw.channelId?.trim() || undefined
+      : previous?.channelId;
+  const channelName =
+    raw && 'channelName' in raw
+      ? raw.channelName?.trim() || undefined
+      : previous?.channelName;
+  const lastPostedAt = raw?.lastPostedAt ?? previous?.lastPostedAt;
+  const lastError =
+    raw && 'lastError' in raw
+      ? raw.lastError
+      : enabled
+        ? previous?.lastError
+        : undefined;
+
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const intervalChanged =
+    previous !== undefined && previous.intervalMinutes !== intervalMinutes;
+  const justEnabled = Boolean(enabled) && !previous?.enabled;
+
+  let nextPostAt: string | undefined;
+  if (enabled) {
+    if (raw?.nextPostAt && !intervalChanged && !justEnabled) {
+      nextPostAt = raw.nextPostAt;
+    } else if (!justEnabled && !intervalChanged && previous?.nextPostAt) {
+      nextPostAt = previous.nextPostAt;
+    } else if (lastPostedAt) {
+      const baseMs = Date.parse(lastPostedAt);
+      if (!Number.isNaN(baseMs)) {
+        const candidateMs = baseMs + intervalMinutes * 60_000;
+        nextPostAt = new Date(Math.max(candidateMs, nowMs)).toISOString();
+      } else {
+        nextPostAt = new Date(nowMs + intervalMinutes * 60_000).toISOString();
+      }
+    } else {
+      nextPostAt = new Date(nowMs + intervalMinutes * 60_000).toISOString();
+    }
+  } else {
+    nextPostAt = undefined;
+  }
+
+  return {
+    enabled,
+    intervalMinutes,
+    ...(channelId ? { channelId } : {}),
+    ...(channelName ? { channelName } : {}),
+    spiceLevel,
+    ...(lastPostedAt ? { lastPostedAt } : {}),
+    ...(nextPostAt ? { nextPostAt } : {}),
+    ...(lastError ? { lastError } : {}),
+  };
+}
+
+export function isScheduledPromptDue(
+  settings: ScheduledPromptSettings | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!settings || !settings.enabled) return false;
+  if (!settings.nextPostAt) return true;
+  const nextMs = Date.parse(settings.nextPostAt);
+  if (Number.isNaN(nextMs)) return true;
+  return nextMs <= nowMs;
+}
+
+export function recordPostedPrompt(
+  prevState: BotState,
+  input: {
+    id?: string;
+    guildId: string;
+    question: string;
+    spiceTag: 'normal' | 'pg13' | 'nsfw';
+    channelId: string;
+    channelName: string;
+    discordChannelId?: string;
+    discordMessageId?: string;
+    discordThreadId?: string;
+    model: string;
+  },
+  nowIso: string = new Date().toISOString(),
+): { state: BotState; prompt: PostedPromptRecord } {
+  const { configs, target: targetGuild } = resolveGuildContext(prevState, input.guildId);
+  const number = Math.max(1, targetGuild.nextPromptNumber ?? 1);
+  const prompt: PostedPromptRecord = {
+    id: input.id?.trim() || makeId('prompt'),
+    guildId: targetGuild.guildId,
+    number,
+    question: input.question.trim(),
+    spiceTag: input.spiceTag,
+    channelId: input.channelId,
+    channelName: input.channelName,
+    ...(input.discordChannelId ? { discordChannelId: input.discordChannelId } : {}),
+    ...(input.discordMessageId ? { discordMessageId: input.discordMessageId } : {}),
+    ...(input.discordThreadId ? { discordThreadId: input.discordThreadId } : {}),
+    repliesCount: 0,
+    createdAt: nowIso,
+    model: input.model,
+  };
+
+  const prevPromptCfg = targetGuild.settings.scheduledPrompts;
+  const intervalMinutes = prevPromptCfg?.intervalMinutes ?? DEFAULT_PROMPT_INTERVAL_MINUTES;
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const nextPromptCfg: ScheduledPromptSettings = {
+    enabled: prevPromptCfg?.enabled ?? false,
+    intervalMinutes,
+    ...(prevPromptCfg?.channelId ? { channelId: prevPromptCfg.channelId } : {}),
+    ...(prevPromptCfg?.channelName ? { channelName: prevPromptCfg.channelName } : {}),
+    spiceLevel: prevPromptCfg?.spiceLevel ?? 'mixed',
+    lastPostedAt: nowIso,
+    ...(prevPromptCfg?.enabled
+      ? { nextPostAt: new Date(nowMs + intervalMinutes * 60_000).toISOString() }
+      : {}),
+  };
+
+  const updatedGuildEntry: GuildConfigEntry = {
+    ...targetGuild,
+    nextPromptNumber: number + 1,
+    settings: {
+      ...targetGuild.settings,
+      scheduledPrompts: nextPromptCfg,
+    },
+  };
+
+  const nextState = commitGuildEntry(prevState, configs, updatedGuildEntry);
+
+  const existingPrompts = nextState.postedPrompts || [];
+  const otherGuildPrompts = existingPrompts.filter((p) => p.guildId !== targetGuild.guildId);
+  const sameGuildPrompts = existingPrompts.filter((p) => p.guildId === targetGuild.guildId);
+  const cappedPrompts = [prompt, ...sameGuildPrompts.slice(0, 149), ...otherGuildPrompts];
+
+  const logEntry: ModerationLog = {
+    id: makeId('log'),
+    guildId: targetGuild.guildId,
+    action: 'prompt_posted',
+    actorId: 'system',
+    actorUsername: 'scheduled-prompt',
+    summary: `Posted scheduled question #${prompt.number} (${prompt.spiceTag.toUpperCase()}) in ${prompt.channelName}`,
+    details: prompt.question.slice(0, 180),
+    createdAt: nowIso,
+  };
+
+  return {
+    prompt,
+    state: {
+      ...nextState,
+      postedPrompts: cappedPrompts,
+      moderationLogs: [logEntry, ...nextState.moderationLogs],
+    },
+  };
+}
+
+export function recordPromptError(
+  prevState: BotState,
+  guildId: string,
+  errorMessage: string,
+  nowIso: string = new Date().toISOString(),
+  backoffMinutes = 5,
+): BotState {
+  const { configs, target: targetGuild } = resolveGuildContext(prevState, guildId);
+  const prevPromptCfg = targetGuild.settings.scheduledPrompts;
+  if (!prevPromptCfg) return prevState;
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const nextPromptCfg: ScheduledPromptSettings = {
+    ...prevPromptCfg,
+    lastError: errorMessage.slice(0, 260),
+    ...(prevPromptCfg.enabled
+      ? { nextPostAt: new Date(nowMs + backoffMinutes * 60_000).toISOString() }
+      : {}),
+  };
+  return commitGuildEntry(prevState, configs, {
+    ...targetGuild,
+    settings: {
+      ...targetGuild.settings,
+      scheduledPrompts: nextPromptCfg,
+    },
+  });
+}
+
+export function updatePromptDiscordMeta(
+  prevState: BotState,
+  promptId: string,
+  meta: { discordChannelId?: string; discordMessageId?: string; discordThreadId?: string },
+): BotState {
+  const prompts = prevState.postedPrompts || [];
+  let changed = false;
+  const updated = prompts.map((p) => {
+    if (p.id !== promptId) return p;
+    changed = true;
+    return {
+      ...p,
+      ...(meta.discordChannelId ? { discordChannelId: meta.discordChannelId } : {}),
+      ...(meta.discordMessageId ? { discordMessageId: meta.discordMessageId } : {}),
+      ...(meta.discordThreadId ? { discordThreadId: meta.discordThreadId } : {}),
+    };
+  });
+  return changed ? { ...prevState, postedPrompts: updated } : prevState;
+}
+
+export function submitPromptReply(
+  prevState: BotState,
+  input: {
+    guildId?: string;
+    promptId: string;
+    authorId: string;
+    content: string;
+    imageUrl?: string;
+    attachmentName?: string;
+    attachmentContentType?: string;
+    customColor?: string;
+    source?: 'discord' | 'simulator';
+  },
+  nowIso: string = new Date().toISOString(),
+): EngineResult<{ reply: ConfessionReply; prompt: PostedPromptRecord }> {
+  const prompt = (prevState.postedPrompts || []).find((p) => p.id === input.promptId);
+  if (!prompt) {
+    return { ok: false, code: 'NOT_FOUND', error: 'Question prompt not found.', state: prevState };
+  }
+  const { target: targetGuild, activeGuildId } = resolveGuildContext(
+    prevState,
+    input.guildId || prompt.guildId,
+  );
+  if (!targetGuild.settings.allowReplies) {
+    return { ok: false, code: 'DISABLED', error: 'Anonymous replies are currently disabled.', state: prevState };
+  }
+
+  const member = prevState.members.find((m) => m.id === input.authorId);
+  if (!member) {
+    return { ok: false, code: 'NOT_FOUND', error: 'Member not found.', state: prevState };
+  }
+  const memberStatus = getMemberGuildStatus(member, targetGuild.guildId, activeGuildId);
+  if (memberStatus.removedFromServer) {
+    return { ok: false, code: 'REMOVED', error: 'Removed members cannot post replies.', state: prevState };
+  }
+  if (memberStatus.confessionBanned) {
+    return { ok: false, code: 'BANNED', error: 'Confession-banned members cannot post replies.', state: prevState };
+  }
+
+  const cleanImage = input.imageUrl?.trim() || undefined;
+  const auditMode = resolveUserAuditMode(targetGuild.settings, member);
+  const logOnWeb = shouldLogUserOnWeb(auditMode);
+
+  const filterCheck = checkContentFilters(input.content, targetGuild.settings, Boolean(cleanImage));
+  if (!filterCheck.valid) {
+    if (filterCheck.blockedHits.length > 0) {
+      const updatedMembers = prevState.members.map((m) => {
+        if (m.id !== member.id) return m;
+        const nextStatus: GuildRestrictionState = {
+          ...memberStatus,
+          warningCount: memberStatus.warningCount + 1,
+        };
+        return {
+          ...m,
+          ...(targetGuild.guildId === activeGuildId ? { warningCount: nextStatus.warningCount } : {}),
+          guildRestrictions: {
+            ...(m.guildRestrictions || {}),
+            [targetGuild.guildId]: nextStatus,
+          },
+        };
+      });
+      if (!logOnWeb) {
+        return {
+          ok: false,
+          code: 'BLOCKED_WORD',
+          error: filterCheck.error,
+          state: { ...prevState, members: updatedMembers },
+        };
+      }
+      const blockedLog: ModerationLog = {
+        id: makeId('log'),
+        guildId: targetGuild.guildId,
+        action: 'auto_blocked',
+        actorId: member.id,
+        actorUsername: member.username,
+        targetUserId: member.id,
+        targetUsername: member.username,
+        summary: `Auto-blocked reply attempt on Question #${prompt.number} by @${member.username}`,
+        details: `Matched blocked terms (${filterCheck.blockedHits.join(', ')}): "${input.content.trim().slice(0, 140)}"`,
+        createdAt: nowIso,
+      };
+      return {
+        ok: false,
+        code: 'BLOCKED_WORD',
+        error: filterCheck.error,
+        state: {
+          ...prevState,
+          members: updatedMembers,
+          moderationLogs: [blockedLog, ...prevState.moderationLogs],
+        },
+      };
+    }
+    return { ok: false, code: 'VALIDATION', error: filterCheck.error, state: prevState };
+  }
+
+  const parsedColor =
+    parseCustomEmbedColor(input.customColor) ||
+    (prompt.spiceTag === 'nsfw' ? '#E11D48' : prompt.spiceTag === 'pg13' ? '#EC4899' : '#5865F2');
+
+  const reply: ConfessionReply = {
+    id: makeId('prep'),
+    guildId: targetGuild.guildId,
+    confessionId: prompt.id,
+    confessionNumber: prompt.number,
+    content: input.content.trim(),
+    imageUrl: cleanImage,
+    attachmentName: cleanImage ? input.attachmentName?.trim() || undefined : undefined,
+    attachmentContentType: cleanImage ? input.attachmentContentType?.trim() || undefined : undefined,
+    embedColor: parsedColor,
+    delivery: 'public',
+    authorId: logOnWeb ? member.id : AUDIT_EXEMPT_AUTHOR_ID,
+    authorUsername: logOnWeb ? member.username : AUDIT_EXEMPT_USERNAME,
+    authorDisplayName: logOnWeb ? member.displayName : AUDIT_EXEMPT_DISPLAY_NAME,
+    authorAvatarUrl: logOnWeb ? member.avatarUrl : '',
+    status: 'published',
+    flaggedKeywords: filterCheck.flaggedHits,
+    createdAt: nowIso,
+    ...(logOnWeb ? {} : { auditExcludedFromWeb: true }),
+    source: input.source || 'discord',
+  };
+
+  const updatedPrompt: PostedPromptRecord = {
+    ...prompt,
+    repliesCount: prompt.repliesCount + 1,
+  };
+  const updatedPrompts = (prevState.postedPrompts || []).map((p) =>
+    p.id === prompt.id ? updatedPrompt : p,
+  );
+
+  const flagNote =
+    filterCheck.flaggedHits.length > 0
+      ? ` (flagged: ${filterCheck.flaggedHits.join(', ')})`
+      : '';
+  const logDetails = reply.content
+    ? `"${reply.content.slice(0, 120)}"${reply.attachmentName ? ` · Attachment: ${reply.attachmentName}` : ''}`
+    : `Media attachment (${reply.attachmentName || 'file'})`;
+  const nextModerationLogs = logOnWeb
+    ? [
+        {
+          id: makeId('log'),
+          guildId: targetGuild.guildId,
+          action: 'reply_submitted' as const,
+          actorId: member.id,
+          actorUsername: member.username,
+          targetUserId: member.id,
+          targetUsername: member.username,
+          summary: `Anonymous reply posted on Question #${prompt.number} by @${member.username}${flagNote}`,
+          details: logDetails,
+          createdAt: nowIso,
+        },
+        ...prevState.moderationLogs,
+      ]
+    : prevState.moderationLogs;
+
+  return {
+    ok: true,
+    data: { reply, prompt: updatedPrompt },
+    state: {
+      ...prevState,
+      postedPrompts: updatedPrompts,
+      replies: [reply, ...prevState.replies],
+      moderationLogs: nextModerationLogs,
+    },
+  };
+}

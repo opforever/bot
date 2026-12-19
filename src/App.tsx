@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Menu, MessageSquarePlus, ShieldCheck } from 'lucide-react';
-import { botApi, setAuthToken, setUnauthorizedHandler } from './api/client';
+import { botApi, setAuthToken, setUnauthorizedHandler, type PromptRuntimeStatus } from './api/client';
 import type { BotRuntimeStatus, BotSettings, BotState, PollVoteVisibility } from './bot/types';
 import { AdminLockScreen } from './components/AdminLockScreen';
 import { AuditFeedView } from './components/AuditFeedView';
@@ -76,6 +76,7 @@ export default function App() {
     lastSyncAt: null,
     mode: 'simulator_and_api',
   });
+  const [promptRuntime, setPromptRuntime] = useState<PromptRuntimeStatus | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [authChecking, setAuthChecking] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
@@ -95,6 +96,7 @@ export default function App() {
       const res = await botApi.getState();
       setState(res.state);
       setRuntime(res.runtime);
+      if (res.promptRuntime) setPromptRuntime(res.promptRuntime);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load bot state');
@@ -569,6 +571,7 @@ export default function App() {
           {activeTab === 'settings' && (
             <SettingsView
               state={state}
+              promptRuntime={promptRuntime}
               onStateSync={setState}
               onSaveSettings={async (
                 partial: Partial<BotSettings>,

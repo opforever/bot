@@ -6,11 +6,18 @@ import type {
   GuildConfigEntry,
   GuildMember,
   PollVoteVisibility,
+  PostedPromptRecord,
 } from '../bot/types';
+
+export interface PromptRuntimeStatus {
+  configured: boolean;
+  model: string;
+}
 
 export interface StateResponse {
   state: BotState;
   runtime: BotRuntimeStatus;
+  promptRuntime?: PromptRuntimeStatus;
 }
 
 export interface AuthStatusResponse {
@@ -290,6 +297,12 @@ export const botApi = {
       error?: string;
     }>('/api/discord/sync-commands', {
       method: 'POST',
+    }),
+
+  triggerScheduledPrompt: (guildId?: string) =>
+    requestJson<{ ok: boolean; prompt: PostedPromptRecord; state: BotState }>('/api/prompts/trigger', {
+      method: 'POST',
+      body: JSON.stringify({ guildId }),
     }),
 
   resetDemo: () =>

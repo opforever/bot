@@ -71,9 +71,11 @@ import {
   setNextConfessionNumber,
   shouldLogUserOnDiscord,
   submitConfession,
+  submitPromptReply,
   submitReply,
   syncGuildChannelNames,
   unbanMemberFromConfessions,
+  updatePromptDiscordMeta,
   updateSettings,
   upsertGuildMembersDirectory,
   votePoll,
@@ -93,6 +95,7 @@ import type {
   GuildMember,
   PendingPollDraft,
   Poll,
+  PostedPromptRecord,
 } from './types.js';
 
 export interface AuthorAuditOverride {
@@ -157,6 +160,12 @@ export interface DiscordBotHandle {
     author: AuthorAuditOverride,
   ) => Promise<void>;
   publishConfessionToGuild: (confession: Confession) => Promise<void>;
+  publishScheduledPrompt: (prompt: PostedPromptRecord) => Promise<{
+    ok: boolean;
+    discordChannelId?: string;
+    discordMessageId?: string;
+    error?: string;
+  }>;
   markConfessionRemovedInGuild: (
     confession: Confession,
     removedBy?: 'moderator' | 'author',
@@ -703,6 +712,40 @@ function buildRemovedConfessionActionRow(): ActionRowBuilder<ButtonBuilder> {
   );
 }
 
+export function buildScheduledPromptEmbed(prompt: PostedPromptRecord): EmbedBuilder {
+  const meta =
+    prompt.spiceTag === 'nsfw'
+      ? { color: 0xe11d48, title: `🌶️ Anonymous Question · 18+ NSFW (#${prompt.number})`, badge: '18+ / Spicy' }
+      : prompt.spiceTag === 'pg13'
+        ? { color: 0xec4899, title: `🔥 Anonymous Question · PG-13 (#${prompt.number})`, badge: 'PG-13' }
+        : { color: 0x5865f2, title: `💬 Anonymous Question (#${prompt.number})`, badge: 'General' };
+
+  return new EmbedBuilder()
+    .setColor(meta.color)
+    .setTitle(meta.title)
+    .setDescription(
+      `**${prompt.question}**\n\n*Click **Reply Anonymously** below to answer inside the thread.*`,
+    )
+    .setFooter({ text: `Scheduled Prompt · ${meta.badge} · Replies are anonymous` });
+}
+
+export function buildPromptActionRow(promptId: string): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`open_prompt_reply_modal:${promptId}`)
+      .setLabel('Reply Anonymously')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId('open_confess_modal')
+      .setLabel('Submit Confession')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('open_poll_modal')
+      .setLabel('Create Poll')
+      .setStyle(ButtonStyle.Secondary),
+  );
+}
+
 export function buildPublicPollPayload(
   poll: Poll,
   sizeBytes?: number,
@@ -1191,6 +1234,10 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       notifySimulatorReplyAudit: async () => undefined,
       notifySimulatorPollAudit: async () => undefined,
       publishConfessionToGuild: async () => undefined,
+      publishScheduledPrompt: async () => ({
+        ok: false,
+        error: 'DISCORD_BOT_TOKEN is not configured on the server.',
+      }),
       markConfessionRemovedInGuild: async () => undefined,
       syncClosedPolls: async () => undefined,
       kickGuildMember: async () => ({
@@ -3794,6 +3841,49 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
           return;
         }
 
+        if (interaction.customId.startsWith('open_prompt_reply_modal:')) {
+          const promptId = interaction.customId.split(':')[1];
+          const currentState = callbacks.getState();
+          const prompt = (currentState.postedPrompts || []).find((p) => p.id === promptId);
+          const modalTitle = prompt
+            ? `Reply to Question #${prompt.number}`
+            : 'Reply to Question';
+          const modal = new ModalBuilder()
+            .setCustomId(`submit_prompt_reply_modal:${promptId}`)
+            .setTitle(modalTitle)
+            .addLabelComponents(
+              new LabelBuilder()
+                .setLabel('Your Anonymous Answer')
+                .setTextInputComponent(
+                  new TextInputBuilder()
+                    .setCustomId('reply_body')
+                    .setStyle(TextInputStyle.Paragraph)
+                    .setRequired(false)
+                    .setMaxLength(1500),
+                ),
+              new LabelBuilder()
+                .setLabel('Image, Video, or Audio (optional)')
+                .setFileUploadComponent(
+                  new FileUploadBuilder()
+                    .setCustomId('reply_attachment')
+                    .setRequired(false)
+                    .setMaxValues(1)
+                    .setFileTypes('image', 'video', 'audio'),
+                ),
+              new LabelBuilder()
+                .setLabel('Custom Color (Free)')
+                .setTextInputComponent(
+                  new TextInputBuilder()
+                    .setCustomId('reply_color')
+                    .setStyle(TextInputStyle.Short)
+                    .setRequired(false)
+                    .setPlaceholder('Ex: ff0000, #ff0000, or red'),
+                ),
+            );
+          await interaction.showModal(modal);
+          return;
+        }
+
         if (interaction.customId.startsWith('open_reply_modal:')) {
           const confId = interaction.customId.split(':')[1];
           const currentState = callbacks.getState();
@@ -4506,6 +4596,168 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             content: threadStatusNote,
             ephemeral: true,
           });
+        }
+
+        if (interaction.customId.startsWith('submit_prompt_reply_modal:')) {
+          const promptId = interaction.customId.split(':')[1];
+          let body = '';
+          let customColor: string | undefined;
+          let uploadedAttachment: { url: string; name?: string; contentType?: string; size?: number } | undefined;
+          try {
+            body = interaction.fields.getTextInputValue('reply_body') || '';
+          } catch {
+            body = '';
+          }
+          try {
+            customColor = interaction.fields.getTextInputValue('reply_color') || undefined;
+          } catch {
+            customColor = undefined;
+          }
+          try {
+            const firstFile = interaction.fields.getUploadedFiles('reply_attachment', false)?.first();
+            if (firstFile?.url) {
+              uploadedAttachment = {
+                url: firstFile.url,
+                name: firstFile.name,
+                contentType: firstFile.contentType ?? undefined,
+                size: firstFile.size,
+              };
+            }
+          } catch {
+            uploadedAttachment = undefined;
+          }
+
+          const res = submitPromptReply(currentState, {
+            guildId: interaction.guildId ?? undefined,
+            promptId,
+            authorId: interaction.user.id,
+            content: body,
+            imageUrl: uploadedAttachment?.url,
+            attachmentName: uploadedAttachment?.name,
+            attachmentContentType: uploadedAttachment?.contentType,
+            customColor,
+            source: 'discord',
+          });
+          callbacks.setState(res.state);
+          if (!res.ok || !res.data) {
+            if (res.code === 'BLOCKED_WORD' && interaction.guild) {
+              await sendAutoBlockedAuditLog(interaction.guild, interaction.user, 'reply', body, res.error);
+            }
+            await safeRespond(interaction, { content: res.error || 'Reply failed.', ephemeral: true });
+            return;
+          }
+
+          const { reply, prompt } = res.data;
+          let statusNote = `Reply posted anonymously to Question #${prompt.number}!`;
+          if (interaction.guild) {
+            try {
+              const pubChannel = await resolveGuildTextChannel(
+                interaction.guild,
+                prompt.discordChannelId,
+                prompt.channelName,
+              );
+              if (pubChannel) {
+                let thread: ThreadChannel | null = null;
+                if (prompt.discordThreadId) {
+                  const fetched = await interaction.guild.channels.fetch(prompt.discordThreadId).catch(() => null);
+                  if (fetched && fetched.isThread()) thread = fetched as ThreadChannel;
+                }
+                if (!thread && prompt.discordMessageId) {
+                  const promptMsg = await pubChannel.messages.fetch(prompt.discordMessageId).catch(() => null);
+                  if (promptMsg) {
+                    if (promptMsg.thread) {
+                      thread = promptMsg.thread;
+                    } else {
+                      thread = await promptMsg
+                        .startThread({
+                          name: `Question #${prompt.number}`,
+                          autoArchiveDuration: ThreadAutoArchiveDuration.OneDay,
+                          reason: `Anonymous replies thread for Question #${prompt.number}`,
+                        })
+                        .catch(() => null);
+                    }
+                  }
+                }
+                if (!thread) {
+                  thread = await pubChannel.threads
+                    .create({
+                      name: `Question #${prompt.number}`,
+                      autoArchiveDuration: ThreadAutoArchiveDuration.OneDay,
+                      reason: `Anonymous replies thread for Question #${prompt.number}`,
+                    })
+                    .catch(() => null);
+                }
+                if (thread?.archived) {
+                  await thread.setArchived(false).catch(() => undefined);
+                }
+                if (thread) {
+                  callbacks.setState(
+                    updatePromptDiscordMeta(callbacks.getState(), prompt.id, {
+                      discordThreadId: thread.id,
+                      discordChannelId: prompt.discordChannelId || pubChannel.id,
+                    }),
+                  );
+                  const col = reply.embedColor
+                    ? Number.parseInt(reply.embedColor.replace('#', ''), 16)
+                    : 0x5865f2;
+                  const replyEmbed = new EmbedBuilder()
+                    .setColor(Number.isNaN(col) ? 0x5865f2 : col)
+                    .setTitle(`Anonymous Reply to Question #${prompt.number}`)
+                    .setDescription(body.trim() ? `"${body.trim()}"` : '*Anonymous media reply*');
+                  const maxUploadBytes = getGuildMaxUploadBytes(interaction.guild);
+                  const replyMedia = prepareMediaForEmbed(replyEmbed, {
+                    url: reply.imageUrl,
+                    contentType: reply.attachmentContentType,
+                    fileName: reply.attachmentName,
+                    sizeBytes: uploadedAttachment?.size,
+                    maxUploadBytes,
+                  });
+                  await sendChannelMessageWithMedia((msgPayload) => thread!.send(msgPayload), {
+                    embeds: [replyEmbed],
+                    files: replyMedia.files,
+                    fallbackUrl: replyMedia.fallbackUrl,
+                    fileName: replyMedia.fileName,
+                    mediaKind: replyMedia.mediaKind,
+                    maxUploadBytes,
+                  });
+                  statusNote = `Reply posted inside Question #${prompt.number}'s thread!`;
+                }
+              }
+            } catch (err) {
+              console.warn('[VeilGuard] Failed posting prompt reply thread message:', err);
+              statusNote = 'Reply saved, but could not post inside the Discord thread.';
+            }
+
+            // Staff audit log (respects per-user auditLogRules)
+            const guildSettings = resolveGuildContext(callbacks.getState(), prompt.guildId).target.settings;
+            const authorOverride = buildInteractionAuthorOverride(interaction);
+            const auditMode = resolveUserAuditMode(guildSettings, {
+              id: authorOverride?.id,
+              username: authorOverride?.username,
+            });
+            if (shouldLogUserOnDiscord(auditMode)) {
+              const modChannel = await resolveGuildTextChannel(
+                interaction.guild,
+                guildSettings.modLogChannelId,
+                guildSettings.modLogChannelName,
+              );
+              if (modChannel) {
+                const auditEmbed = new EmbedBuilder()
+                  .setColor(0xf59e0b)
+                  .setTitle(`Admin Audit Log · Reply to Question #${prompt.number}`)
+                  .setDescription(body.trim() || '*Media attachment only*')
+                  .addFields(
+                    { name: 'Author Username', value: `@${interaction.user.username}`, inline: true },
+                    { name: 'Author User ID', value: `\`${interaction.user.id}\``, inline: true },
+                    { name: 'Prompt', value: prompt.question.slice(0, 200), inline: false },
+                  )
+                  .setTimestamp();
+                await modChannel.send({ embeds: [auditEmbed] }).catch(() => undefined);
+              }
+            }
+          }
+
+          await safeRespond(interaction, { content: statusNote, ephemeral: true });
         }
       }
     } catch (err) {
@@ -5242,6 +5494,39 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
               : c,
           ),
         });
+      }
+    },
+    publishScheduledPrompt: async (prompt: PostedPromptRecord) => {
+      if (!isDiscordActionReady()) {
+        return { ok: false, error: 'Discord bot is not connected yet.' };
+      }
+      const targetGuild = await resolveDiscordGuild(prompt.guildId);
+      if (!targetGuild) {
+        return { ok: false, error: 'Target Discord server is not connected.' };
+      }
+      const ch = await resolveGuildTextChannel(
+        targetGuild,
+        prompt.discordChannelId || prompt.channelId.replace(/^ch-/, ''),
+        prompt.channelName,
+      );
+      if (!ch) {
+        return { ok: false, error: `Could not locate channel ${prompt.channelName} in Discord.` };
+      }
+      try {
+        const sent = await ch.send({
+          embeds: [buildScheduledPromptEmbed(prompt)],
+          components: [buildPromptActionRow(prompt.id)],
+        });
+        return {
+          ok: true,
+          discordChannelId: ch.id,
+          discordMessageId: sent?.id,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed sending scheduled prompt to Discord.',
+        };
       }
     },
     markConfessionRemovedInGuild: async (

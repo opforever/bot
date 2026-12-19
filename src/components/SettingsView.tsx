@@ -1,21 +1,56 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Trash2, Users } from 'lucide-react';
-import { botApi } from '../api/client';
+import { Plus, RefreshCw, RotateCcw, Save, Send, ShieldCheck, Sparkles, Trash2, Users } from 'lucide-react';
+import { botApi, type PromptRuntimeStatus } from '../api/client';
 import type {
   AuditLogRule,
   BotSettings,
   BotState,
   ConfessionChannel,
   DiscordTextChannelInfo,
+  PromptSpiceLevel,
   UserAuditLogMode,
 } from '../bot/types';
 
 interface SettingsViewProps {
   state: BotState;
+  promptRuntime?: PromptRuntimeStatus;
   onSaveSettings: (partial: Partial<BotSettings>, nextConfessionNumber?: number) => Promise<void>;
   onResetDemo: () => Promise<void>;
   onStateSync?: (nextState: BotState) => void;
 }
+
+const PROMPT_INTERVAL_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 60, label: 'Every 1 hour' },
+  { value: 120, label: 'Every 2 hours' },
+  { value: 180, label: 'Every 3 hours' },
+  { value: 240, label: 'Every 4 hours' },
+  { value: 360, label: 'Every 6 hours' },
+  { value: 720, label: 'Every 12 hours' },
+  { value: 1440, label: 'Once a day (24 hours)' },
+];
+
+const PROMPT_SPICE_OPTIONS: Array<{ value: PromptSpiceLevel; label: string; hint: string }> = [
+  {
+    value: 'mixed',
+    label: 'Mixed (Normal + PG-13 + 18+ NSFW)',
+    hint: 'Rotates randomly across chill, bold PG-13, and spicy 18+ questions.',
+  },
+  {
+    value: 'normal',
+    label: 'Normal / Chill',
+    hint: 'Everyday relatable, funny, nostalgic, and unpopular-opinion questions.',
+  },
+  {
+    value: 'pg13',
+    label: 'PG-13 / Bold',
+    hint: 'Crushes, red flags, white lies, secrets, and late-night thoughts.',
+  },
+  {
+    value: 'nsfw',
+    label: '18+ / Spicy (NSFW)',
+    hint: 'Consensual adult dating, turn-ons, wild stories, and spicy confessions.',
+  },
+];
 
 const AUDIT_MODE_OPTIONS: Array<{ value: UserAuditLogMode; label: string; badge: string }> = [
   {
@@ -51,7 +86,13 @@ function extractLocalDiscordId(ch?: Pick<ConfessionChannel, 'id' | 'discordChann
   return match ? match[1] : undefined;
 }
 
-export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }: SettingsViewProps) {
+export function SettingsView({
+  state,
+  promptRuntime,
+  onSaveSettings,
+  onResetDemo,
+  onStateSync,
+}: SettingsViewProps) {
   const [guildName, setGuildName] = useState(state.settings.guildName);
   const [modLogChannelId, setModLogChannelId] = useState(state.settings.modLogChannelId || '');
   const [modLogChannelName, setModLogChannelName] = useState(state.settings.modLogChannelName);
@@ -92,6 +133,26 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
   const [loadingChannels, setLoadingChannels] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedFeedback, setSavedFeedback] = useState(false);
+
+  const initialPromptCfg = state.settings.scheduledPrompts;
+  const [promptEnabled, setPromptEnabled] = useState(Boolean(initialPromptCfg?.enabled));
+  const [promptIntervalMinutes, setPromptIntervalMinutes] = useState(
+    initialPromptCfg?.intervalMinutes ?? 60,
+  );
+  const [customIntervalMode, setCustomIntervalMode] = useState(() =>
+    initialPromptCfg?.intervalMinutes
+      ? !PROMPT_INTERVAL_OPTIONS.some((o) => o.value === initialPromptCfg.intervalMinutes)
+      : false,
+  );
+  const [promptSpiceLevel, setPromptSpiceLevel] = useState<PromptSpiceLevel>(
+    initialPromptCfg?.spiceLevel ?? 'mixed',
+  );
+  const [promptChannelId, setPromptChannelId] = useState(initialPromptCfg?.channelId || '');
+  const [promptChannelName, setPromptChannelName] = useState(initialPromptCfg?.channelName || '');
+  const [postingPromptNow, setPostingPromptNow] = useState(false);
+  const [promptNotice, setPromptNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(
+    null,
+  );
 
   const fetchChannels = useCallback(
     async (guildId: string, syncParent = true) => {
@@ -141,6 +202,14 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
     setAutoBlockText(state.settings.autoBlockKeywords.join(', '));
     setChannels(state.settings.channels);
     setAuditLogRules(state.settings.auditLogRules || []);
+    const nextPrompt = state.settings.scheduledPrompts;
+    setPromptEnabled(Boolean(nextPrompt?.enabled));
+    const nextInterval = nextPrompt?.intervalMinutes ?? 60;
+    setPromptIntervalMinutes(nextInterval);
+    setCustomIntervalMode(!PROMPT_INTERVAL_OPTIONS.some((o) => o.value === nextInterval));
+    setPromptSpiceLevel(nextPrompt?.spiceLevel ?? 'mixed');
+    setPromptChannelId(nextPrompt?.channelId || '');
+    setPromptChannelName(nextPrompt?.channelName || '');
     setMemberSyncNotice(null);
   }, [state.settings]);
 
@@ -176,6 +245,13 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
             .filter(Boolean),
           channels,
           auditLogRules,
+          scheduledPrompts: {
+            enabled: promptEnabled,
+            intervalMinutes: Math.max(15, Math.min(10080, Math.round(Number(promptIntervalMinutes) || 60))),
+            spiceLevel: promptSpiceLevel,
+            ...(promptChannelId.trim() ? { channelId: promptChannelId.trim() } : {}),
+            ...(promptChannelName.trim() ? { channelName: promptChannelName.trim() } : {}),
+          },
         },
         cleanStartNum !== state.nextConfessionNumber ? cleanStartNum : undefined,
       );
@@ -472,6 +548,97 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
     const nextRules = auditLogRules.filter((r) => r.id !== ruleId);
     await persistAuditRules(nextRules, 'Removed rule — user returned to normal logging (Discord + Web).');
   };
+
+  const recentGuildPrompts = useMemo(
+    () =>
+      (state.postedPrompts || [])
+        .filter((p) => p.guildId === activeGuildId)
+        .slice(0, 5),
+    [state.postedPrompts, activeGuildId],
+  );
+
+  const handleSavePromptConfigQuick = async (override?: {
+    enabled?: boolean;
+    intervalMinutes?: number;
+    spiceLevel?: PromptSpiceLevel;
+    channelId?: string;
+    channelName?: string;
+  }) => {
+    const nextEnabled = override?.enabled ?? promptEnabled;
+    const nextInterval = Math.max(
+      15,
+      Math.min(10080, Math.round(Number(override?.intervalMinutes ?? promptIntervalMinutes) || 60)),
+    );
+    const nextSpice = override?.spiceLevel ?? promptSpiceLevel;
+    const nextChId = override && 'channelId' in override ? override.channelId || '' : promptChannelId;
+    const nextChName =
+      override && 'channelName' in override ? override.channelName || '' : promptChannelName;
+
+    setPromptEnabled(nextEnabled);
+    setPromptIntervalMinutes(nextInterval);
+    setPromptSpiceLevel(nextSpice);
+    setPromptChannelId(nextChId);
+    setPromptChannelName(nextChName);
+    setPromptNotice(null);
+
+    try {
+      await onSaveSettings({
+        scheduledPrompts: {
+          enabled: nextEnabled,
+          intervalMinutes: nextInterval,
+          spiceLevel: nextSpice,
+          ...(nextChId.trim() ? { channelId: nextChId.trim() } : {}),
+          ...(nextChName.trim() ? { channelName: nextChName.trim() } : {}),
+        },
+      });
+      setPromptNotice({
+        kind: 'ok',
+        text: nextEnabled
+          ? `Scheduled prompts enabled (every ${nextInterval >= 60 ? `${(nextInterval / 60).toFixed(nextInterval % 60 === 0 ? 0 : 1)}h` : `${nextInterval}m`}).`
+          : 'Scheduled prompts paused.',
+      });
+    } catch (err) {
+      setPromptNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed saving scheduled prompt settings.',
+      });
+    }
+  };
+
+  const handlePostPromptNow = async () => {
+    setPostingPromptNow(true);
+    setPromptNotice(null);
+    try {
+      // Save any pending dropdown changes first so the immediate test uses current settings
+      await onSaveSettings({
+        scheduledPrompts: {
+          enabled: promptEnabled,
+          intervalMinutes: Math.max(15, Math.min(10080, Math.round(Number(promptIntervalMinutes) || 60))),
+          spiceLevel: promptSpiceLevel,
+          ...(promptChannelId.trim() ? { channelId: promptChannelId.trim() } : {}),
+          ...(promptChannelName.trim() ? { channelName: promptChannelName.trim() } : {}),
+        },
+      });
+      const res = await botApi.triggerScheduledPrompt(activeGuildId);
+      if (res.state && onStateSync) {
+        onStateSync(res.state);
+      }
+      setPromptNotice({
+        kind: 'ok',
+        text: `Posted Question #${res.prompt.number} (${res.prompt.spiceTag.toUpperCase()}) in ${res.prompt.channelName}: "${res.prompt.question}"`,
+      });
+    } catch (err) {
+      setPromptNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Could not post scheduled prompt.',
+      });
+    } finally {
+      setPostingPromptNow(false);
+    }
+  };
+
+  const activeSpiceHint =
+    PROMPT_SPICE_OPTIONS.find((opt) => opt.value === promptSpiceLevel)?.hint || '';
 
   return (
     <form onSubmit={handleSave} className="space-y-6 max-w-4xl">
@@ -1157,6 +1324,239 @@ export function SettingsView({ state, onSaveSettings, onResetDemo, onStateSync }
             ))
           )}
         </div>
+      </div>
+
+      {/* Scheduled AI Questions (Token Harbor) */}
+      <div className="bg-[#131722] border border-slate-800 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+          <div>
+            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-pink-400" />
+              Scheduled AI Confession Questions
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Automatically posts fresh anonymous questions with a <strong className="text-slate-200">Reply Anonymously</strong> thread button using{' '}
+              <span className="font-mono text-slate-300">
+                {promptRuntime?.model || 'deepseek-v4.1-flash:free'}
+              </span>
+              .
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={postingPromptNow}
+              onClick={() => void handlePostPromptNow()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-pink-600 hover:bg-pink-500 rounded-lg whitespace-nowrap disabled:opacity-50"
+            >
+              <Send className={`h-3.5 w-3.5 ${postingPromptNow ? 'animate-pulse' : ''}`} />
+              {postingPromptNow ? 'Posting...' : 'Post Question Now'}
+            </button>
+          </div>
+        </div>
+
+        <label className="flex items-start justify-between gap-3 p-3.5 bg-[#0B0E14] border border-slate-800 rounded-lg cursor-pointer hover:border-slate-700">
+          <div className="flex items-start gap-3">
+            <input
+              id="prompt-enabled-toggle"
+              type="checkbox"
+              checked={promptEnabled}
+              onChange={(e) => void handleSavePromptConfigQuick({ enabled: e.target.checked })}
+              className="mt-0.5 rounded border-slate-600 bg-slate-900 text-[#5865F2] focus:ring-[#5865F2]"
+            />
+            <div>
+              <div className="text-sm font-semibold text-slate-100">
+                Enable Automatic Scheduled Questions
+              </div>
+              <div className="text-xs text-slate-400">
+                Turn off anytime to pause automatic posting without losing your schedule or history.
+              </div>
+            </div>
+          </div>
+          <span
+            className={`text-[11px] font-semibold px-2 py-0.5 rounded whitespace-nowrap ${
+              promptEnabled
+                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                : 'bg-slate-800 text-slate-400 border border-slate-700'
+            }`}
+          >
+            {promptEnabled ? 'Enabled' : 'Paused'}
+          </span>
+        </label>
+
+        {promptRuntime && !promptRuntime.configured && (
+          <div className="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3.5 py-2.5">
+            Set <span className="font-mono font-semibold">TOKENHARBOR_API_KEY</span> in your server environment variables (Vercel / hosting settings) before enabling automatic posting.
+          </div>
+        )}
+
+        {promptNotice && (
+          <div
+            role="status"
+            className={`text-xs rounded-lg px-3.5 py-2.5 border ${
+              promptNotice.kind === 'ok'
+                ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+                : 'text-rose-300 bg-rose-500/10 border-rose-500/30'
+            }`}
+          >
+            {promptNotice.text}
+          </div>
+        )}
+
+        {state.settings.scheduledPrompts?.lastError && !promptNotice && (
+          <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3.5 py-2.5">
+            Last run error: {state.settings.scheduledPrompts.lastError}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="space-y-1.5">
+            <label htmlFor="prompt-interval-select" className="text-xs font-semibold text-slate-300">
+              Posting Interval
+            </label>
+            <select
+              id="prompt-interval-select"
+              value={customIntervalMode ? '__custom__' : String(promptIntervalMinutes)}
+              onChange={(e) => {
+                if (e.target.value === '__custom__') {
+                  setCustomIntervalMode(true);
+                  return;
+                }
+                setCustomIntervalMode(false);
+                setPromptIntervalMinutes(Number(e.target.value));
+              }}
+              className="w-full px-3 py-2 text-xs bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
+            >
+              {PROMPT_INTERVAL_OPTIONS.map((opt) => (
+                <option key={opt.value} value={String(opt.value)}>
+                  {opt.label}
+                </option>
+              ))}
+              <option value="__custom__">Custom (minutes)...</option>
+            </select>
+            {customIntervalMode && (
+              <input
+                id="prompt-custom-interval-input"
+                type="number"
+                min={15}
+                max={10080}
+                value={promptIntervalMinutes}
+                onChange={(e) => setPromptIntervalMinutes(Number(e.target.value))}
+                placeholder="Minutes (15 - 10080)"
+                className="w-full mt-1.5 px-3 py-1.5 text-xs font-mono tabular-nums bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
+              />
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="prompt-spice-select" className="text-xs font-semibold text-slate-300">
+              Question Vibe / Rating
+            </label>
+            <select
+              id="prompt-spice-select"
+              value={promptSpiceLevel}
+              onChange={(e) => setPromptSpiceLevel(e.target.value as PromptSpiceLevel)}
+              className="w-full px-3 py-2 text-xs bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
+            >
+              {PROMPT_SPICE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-slate-400">{activeSpiceHint}</p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="prompt-channel-select" className="text-xs font-semibold text-slate-300">
+              Target Discord Channel
+            </label>
+            <select
+              id="prompt-channel-select"
+              value={promptChannelId || ''}
+              onChange={(e) => {
+                const pickedId = e.target.value;
+                if (!pickedId) {
+                  setPromptChannelId('');
+                  setPromptChannelName('');
+                  return;
+                }
+                const picked = selectableChannels.find((c) => c.id === pickedId);
+                setPromptChannelId(pickedId);
+                setPromptChannelName(picked?.name || '');
+              }}
+              className="w-full px-3 py-2 text-xs font-mono bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
+            >
+              <option value="">Default confession channel ({defaultChannel?.name || '#confessions'})</option>
+              {selectableChannels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  {ch.parentName ? `${ch.parentName} / ` : ''}
+                  {ch.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 text-[11px] text-slate-400 bg-[#0B0E14] border border-slate-800 rounded-lg px-3.5 py-2.5">
+          <span>
+            Last posted:{' '}
+            <strong className="text-slate-200">
+              {state.settings.scheduledPrompts?.lastPostedAt
+                ? new Date(state.settings.scheduledPrompts.lastPostedAt).toLocaleString()
+                : 'Never'}
+            </strong>
+          </span>
+          <span>
+            Next scheduled:{' '}
+            <strong className="text-slate-200">
+              {promptEnabled && state.settings.scheduledPrompts?.nextPostAt
+                ? new Date(state.settings.scheduledPrompts.nextPostAt).toLocaleString()
+                : promptEnabled
+                  ? 'On next cron run'
+                  : 'Paused'}
+            </strong>
+          </span>
+          <span className="font-mono text-slate-500">
+            Cron: /api/cron/close-polls or /api/cron/scheduled-prompts
+          </span>
+        </div>
+
+        {recentGuildPrompts.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <div className="text-xs font-semibold text-slate-300">Recent Posted Questions</div>
+            <div className="divide-y divide-slate-800 border border-slate-800 bg-[#0B0E14] rounded-lg">
+              {recentGuildPrompts.map((p) => (
+                <div key={p.id} className="px-4 py-2.5 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-slate-100">#{p.number}</span>
+                      <span
+                        className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded border ${
+                          p.spiceTag === 'nsfw'
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                            : p.spiceTag === 'pg13'
+                              ? 'bg-pink-500/15 text-pink-300 border-pink-500/30'
+                              : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30'
+                        }`}
+                      >
+                        {p.spiceTag}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400">{p.channelName}</span>
+                    </div>
+                    <p className="text-xs text-slate-200 mt-1">{p.question}</p>
+                  </div>
+                  <div className="text-right shrink-0 text-[11px] text-slate-400 whitespace-nowrap">
+                    <div>
+                      {p.repliesCount} {p.repliesCount === 1 ? 'reply' : 'replies'}
+                    </div>
+                    <div>{new Date(p.createdAt).toLocaleTimeString()}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </form>
   );

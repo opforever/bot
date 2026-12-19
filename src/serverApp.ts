@@ -14,6 +14,9 @@ import {
   ensureGuildRegistered,
   extractChannelDiscordId,
   fileReport,
+  isScheduledPromptDue,
+  recordPostedPrompt,
+  recordPromptError,
   removeMemberFromServer,
   resolveGuildContext,
   resolveReport,
@@ -29,6 +32,11 @@ import {
   updateSettings,
   votePoll,
 } from './bot/engine.js';
+import {
+  DEFAULT_TOKENHARBOR_MODEL,
+  generateConfessionPrompt,
+  isTokenHarborConfigured,
+} from './bot/promptGenerator.js';
 import { createMediaProxyHandler } from './bot/mediaProxy.js';
 import { createInitialSeedState } from './bot/seed.js';
 import {
@@ -37,7 +45,7 @@ import {
   loadInitialBotState,
   migratePersistedState,
 } from './bot/supabaseStore.js';
-import type { BotState, DiscordTextChannelInfo } from './bot/types.js';
+import type { BotState, DiscordTextChannelInfo, PostedPromptRecord } from './bot/types.js';
 import {
   checkLoginRateLimit,
   clearFailedLogins,
@@ -221,10 +229,120 @@ export async function createVeilGuardApp(options?: {
     return expiredCheck.closedPolls.length;
   };
 
+  let promptRunnerBusy = false;
+
+  const triggerPromptForGuild = async (
+    targetGuildId: string,
+    opts?: { force?: boolean },
+  ): Promise<{ ok: boolean; prompt?: PostedPromptRecord; error?: string }> => {
+    const guildCfg = resolveGuildContext(state, targetGuildId).target;
+    const promptCfg = guildCfg.settings.scheduledPrompts;
+    if (!opts?.force && !isScheduledPromptDue(promptCfg)) {
+      return { ok: false, error: 'Scheduled prompt is not due yet.' };
+    }
+
+    const defaultChan = guildCfg.settings.channels[0];
+    const requestedId = promptCfg?.channelId?.trim();
+    const matchedChan = requestedId
+      ? guildCfg.settings.channels.find(
+          (ch) => ch.id === requestedId || extractChannelDiscordId(ch) === requestedId,
+        )
+      : undefined;
+    const targetChanId = matchedChan?.id || requestedId || defaultChan?.id || `ch-${guildCfg.guildId}`;
+    const targetChanName =
+      matchedChan?.name || promptCfg?.channelName || defaultChan?.name || '#confessions';
+    const targetDiscordChanId =
+      (matchedChan ? extractChannelDiscordId(matchedChan) : undefined) ||
+      (requestedId && /^\d{15,22}$/.test(requestedId) ? requestedId : undefined) ||
+      (defaultChan ? extractChannelDiscordId(defaultChan) : undefined);
+
+    const recentQuestions = (state.postedPrompts || [])
+      .filter((p) => p.guildId === guildCfg.guildId)
+      .slice(0, 150)
+      .map((p) => p.question);
+    const recentConfessions = state.confessions
+      .filter((c) => c.guildId === guildCfg.guildId && c.status === 'published' && c.content.trim().length > 0)
+      .slice(0, 100)
+      .map((c) => c.content);
+
+    const generated = await generateConfessionPrompt({
+      spiceLevel: promptCfg?.spiceLevel || 'mixed',
+      recentQuestions,
+      recentConfessions,
+    });
+    if (!generated.ok || !generated.question) {
+      const errMsg = generated.error || 'Failed generating prompt question.';
+      updateState(recordPromptError(state, guildCfg.guildId, errMsg));
+      if (serverless) await flushPersistence();
+      return { ok: false, error: errMsg };
+    }
+
+    const draftId = `prompt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const draftPrompt: PostedPromptRecord = {
+      id: draftId,
+      guildId: guildCfg.guildId,
+      number: Math.max(1, guildCfg.nextPromptNumber ?? 1),
+      question: generated.question,
+      spiceTag: generated.spiceTag,
+      channelId: targetChanId,
+      channelName: targetChanName,
+      ...(targetDiscordChanId ? { discordChannelId: targetDiscordChanId } : {}),
+      repliesCount: 0,
+      createdAt: new Date().toISOString(),
+      model: generated.model,
+    };
+
+    const sendRes = await discordBot.publishScheduledPrompt(draftPrompt);
+    if (!sendRes.ok) {
+      const errMsg = sendRes.error || 'Failed posting prompt to Discord.';
+      updateState(recordPromptError(state, guildCfg.guildId, errMsg));
+      if (serverless) await flushPersistence();
+      return { ok: false, error: errMsg };
+    }
+
+    const recorded = recordPostedPrompt(state, {
+      id: draftId,
+      guildId: guildCfg.guildId,
+      question: generated.question,
+      spiceTag: generated.spiceTag,
+      channelId: targetChanId,
+      channelName: targetChanName,
+      discordChannelId: sendRes.discordChannelId || targetDiscordChanId,
+      discordMessageId: sendRes.discordMessageId,
+      model: generated.model,
+    });
+    updateState(recorded.state);
+    if (serverless) await flushPersistence();
+    return { ok: true, prompt: recorded.prompt };
+  };
+
+  const syncScheduledPrompts = async (): Promise<number> => {
+    if (promptRunnerBusy) return 0;
+    promptRunnerBusy = true;
+    let postedCount = 0;
+    try {
+      const configs =
+        state.guildConfigs && state.guildConfigs.length > 0
+          ? state.guildConfigs
+          : [{ guildId: state.settings.guildId, settings: state.settings }];
+      const dueGuildIds = configs
+        .filter((cfg) => isScheduledPromptDue(cfg.settings.scheduledPrompts))
+        .map((cfg) => cfg.guildId);
+      for (const gid of dueGuildIds) {
+        const res = await triggerPromptForGuild(gid);
+        if (res.ok) postedCount += 1;
+      }
+    } finally {
+      promptRunnerBusy = false;
+    }
+    return postedCount;
+  };
+
   let pollExpiryTimer: NodeJS.Timeout | null = null;
   if (!serverless) {
     pollExpiryTimer = setInterval(() => {
       void syncPollExpirations();
+      void syncScheduledPrompts();
     }, 30_000);
     pollExpiryTimer.unref();
   }
@@ -303,8 +421,16 @@ export async function createVeilGuardApp(options?: {
   app.all('/api/cron/close-polls', async (_req, res) => {
     await refreshStateIfServerless(true);
     const closedCount = await syncPollExpirations();
+    const promptsPosted = await syncScheduledPrompts();
     await flushPersistence();
-    res.json({ ok: true, closedCount });
+    res.json({ ok: true, closedCount, promptsPosted });
+  });
+
+  app.all('/api/cron/scheduled-prompts', async (_req, res) => {
+    await refreshStateIfServerless(true);
+    const promptsPosted = await syncScheduledPrompts();
+    await flushPersistence();
+    res.json({ ok: true, promptsPosted });
   });
 
   app.get(
@@ -431,6 +557,32 @@ export async function createVeilGuardApp(options?: {
     res.json({
       state: stripSensitiveStateFields(state),
       runtime: discordBot.getStatus(),
+      promptRuntime: {
+        configured: isTokenHarborConfigured(),
+        model: process.env.TOKENHARBOR_MODEL?.trim() || DEFAULT_TOKENHARBOR_MODEL,
+      },
+    });
+  });
+
+  app.post('/api/prompts/trigger', async (req, res) => {
+    await refreshStateIfServerless(true);
+    const requestedGuildId =
+      typeof req.body?.guildId === 'string' && req.body.guildId.trim()
+        ? req.body.guildId.trim()
+        : state.activeGuildId || state.settings.guildId;
+    const triggerRes = await triggerPromptForGuild(requestedGuildId, { force: true });
+    if (!triggerRes.ok) {
+      res.status(400).json({
+        ok: false,
+        error: triggerRes.error || 'Could not post scheduled prompt.',
+        state: stripSensitiveStateFields(state),
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      prompt: triggerRes.prompt,
+      state: stripSensitiveStateFields(state),
     });
   });
 

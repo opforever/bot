@@ -170,6 +170,7 @@ export type ModerationActionType =
   | 'member_removed'
   | 'member_restored'
   | 'settings_updated'
+  | 'prompt_posted'
   | 'auto_blocked';
 
 export interface ModerationLog {
@@ -216,6 +217,35 @@ export interface AuditLogRule {
   updatedAt: string;
 }
 
+export type PromptSpiceLevel = 'mixed' | 'normal' | 'pg13' | 'nsfw';
+
+export interface ScheduledPromptSettings {
+  enabled: boolean;
+  intervalMinutes: number;
+  channelId?: string;
+  channelName?: string;
+  spiceLevel: PromptSpiceLevel;
+  lastPostedAt?: string;
+  nextPostAt?: string;
+  lastError?: string;
+}
+
+export interface PostedPromptRecord {
+  id: string;
+  guildId: string;
+  number: number;
+  question: string;
+  spiceTag: 'normal' | 'pg13' | 'nsfw';
+  channelId: string;
+  channelName: string;
+  discordChannelId?: string;
+  discordMessageId?: string;
+  discordThreadId?: string;
+  repliesCount: number;
+  createdAt: string;
+  model: string;
+}
+
 export interface BotSettings {
   guildId: string;
   guildName: string;
@@ -235,6 +265,7 @@ export interface BotSettings {
   allowPolls: boolean;
   maxConfessionLength: number;
   auditLogRules?: AuditLogRule[];
+  scheduledPrompts?: ScheduledPromptSettings;
 }
 
 export interface GuildConfigEntry {
@@ -242,6 +273,7 @@ export interface GuildConfigEntry {
   guildName: string;
   nextConfessionNumber: number;
   nextPollNumber: number;
+  nextPromptNumber?: number;
   settings: BotSettings;
 }
 
@@ -290,6 +322,7 @@ export interface BotState {
   reports: Report[];
   moderationLogs: ModerationLog[];
   pollDrafts?: PendingPollDraft[];
+  postedPrompts?: PostedPromptRecord[];
   adminPasswordHash?: string;
 }
 

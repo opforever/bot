@@ -33,7 +33,10 @@ import {
   fileReport,
   findOrRegisterMember,
   getMemberGuildStatus,
+  isScheduledPromptDue,
   parseCustomEmbedColor,
+  recordPostedPrompt,
+  recordPromptError,
   removeGuildMemberPresence,
   removeMemberFromServer,
   resolveConfessionReference,
@@ -41,10 +44,12 @@ import {
   resolveUserAuditMode,
   reviewConfession,
   sanitizeAuditLogRules,
+  sanitizeScheduledPromptSettings,
   setNextConfessionNumber,
   shouldLogUserOnDiscord,
   shouldLogUserOnWeb,
   submitConfession,
+  submitPromptReply,
   submitReply,
   switchActiveGuild,
   syncGuildChannelNames,
@@ -1621,3 +1626,111 @@ test('poll closing sets resultsPending and buildPollResultsEmbed renders winner,
   assert.match(String(zeroEmbed.description), /No votes were cast in this poll\./);
   assert.equal(zeroEmbed.footer?.text, '0 total votes · Poll ended');
 });
+
+test('scheduled AI prompts sanitize intervals, track due times, back off on errors, and enforce moderation rules on prompt replies', () => {
+  let state = createTestFixtureState();
+  const t0 = '2026-12-19T12:00:00.000Z';
+
+  // Clamp interval below minimum (15m) and compute nextPostAt when enabled
+  const enabledRes = updateSettings(
+    state,
+    {
+      autoBlockKeywords: ['badspam'],
+      scheduledPrompts: {
+        enabled: true,
+        intervalMinutes: 5,
+        spiceLevel: 'mixed',
+      },
+    },
+    'admin-1',
+    t0,
+  );
+  state = enabledRes.state;
+  const pCfg1 = state.settings.scheduledPrompts!;
+  assert.equal(pCfg1.enabled, true);
+  assert.equal(pCfg1.intervalMinutes, 15);
+  assert.equal(pCfg1.spiceLevel, 'mixed');
+  assert.equal(pCfg1.nextPostAt, '2026-12-19T12:15:00.000Z');
+  assert.equal(isScheduledPromptDue(pCfg1, Date.parse('2026-12-19T12:10:00.000Z')), false);
+  assert.equal(isScheduledPromptDue(pCfg1, Date.parse('2026-12-19T12:15:00.000Z')), true);
+
+  // Switch interval to 2 hours (120m) -> updates nextPostAt cleanly
+  state = updateSettings(
+    state,
+    {
+      scheduledPrompts: {
+        enabled: true,
+        intervalMinutes: 120,
+        spiceLevel: 'nsfw',
+      },
+    },
+    'admin-1',
+    t0,
+  ).state;
+  assert.equal(state.settings.scheduledPrompts?.intervalMinutes, 120);
+  assert.equal(state.settings.scheduledPrompts?.nextPostAt, '2026-12-19T14:00:00.000Z');
+
+  // Record a posted prompt -> bumps nextPromptNumber WITHOUT touching nextConfessionNumber
+  const confNumBefore = state.nextConfessionNumber;
+  const posted = recordPostedPrompt(
+    state,
+    {
+      id: 'prompt-test-1',
+      guildId: DEFAULT_SEED_GUILD_ID,
+      question: 'What secret habit do you hide from everyone?',
+      spiceTag: 'pg13',
+      channelId: 'ch-confessions',
+      channelName: '#confessions',
+      model: 'deepseek-v4.1-flash:free',
+    },
+    '2026-12-19T14:00:00.000Z',
+  );
+  state = posted.state;
+  assert.equal(posted.prompt.id, 'prompt-test-1');
+  assert.equal(posted.prompt.number, 1);
+  assert.equal(state.nextConfessionNumber, confNumBefore);
+  assert.equal(state.settings.scheduledPrompts?.lastPostedAt, '2026-12-19T14:00:00.000Z');
+  assert.equal(state.settings.scheduledPrompts?.nextPostAt, '2026-12-19T16:00:00.000Z');
+
+  // Error recording sets lastError and backs off 5 minutes
+  state = recordPromptError(state, DEFAULT_SEED_GUILD_ID, 'HTTP 429 rate limited', '2026-12-19T16:00:00.000Z');
+  assert.equal(state.settings.scheduledPrompts?.lastError, 'HTTP 429 rate limited');
+  assert.equal(state.settings.scheduledPrompts?.nextPostAt, '2026-12-19T16:05:00.000Z');
+
+  // Replying to a prompt enforces blocked keywords and logs valid replies
+  const blocked = submitPromptReply(
+    state,
+    {
+      promptId: 'prompt-test-1',
+      authorId: 'member-2',
+      content: 'Check badspam now',
+    },
+    '2026-12-19T14:05:00.000Z',
+  );
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.code, 'BLOCKED_WORD');
+
+  const okReply = submitPromptReply(
+    blocked.state,
+    {
+      promptId: 'prompt-test-1',
+      authorId: 'member-1',
+      content: 'I still rehearse arguments in the shower.',
+    },
+    '2026-12-19T14:06:00.000Z',
+  );
+  assert.equal(okReply.ok, true);
+  assert.equal(okReply.data?.prompt.repliesCount, 1);
+  assert.equal(okReply.state.postedPrompts?.[0].repliesCount, 1);
+
+  // Disabling clears nextPostAt and prevents due triggers
+  const sanitizedOff = sanitizeScheduledPromptSettings(
+    { enabled: false },
+    okReply.state.settings.scheduledPrompts,
+    '2026-12-19T14:10:00.000Z',
+  );
+  assert.equal(sanitizedOff.enabled, false);
+  assert.equal(sanitizedOff.nextPostAt, undefined);
+  assert.equal(isScheduledPromptDue(sanitizedOff, Date.parse('2030-01-01T00:00:00.000Z')), false);
+});
+
