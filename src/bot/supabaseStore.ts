@@ -323,8 +323,11 @@ export function migratePersistedState(parsed: BotState): { state: BotState; migr
     '774920183746501928',
   ]);
 
+  const isLegacySeedRecord = (id: string, legacyIds: Set<string>, userId?: string) =>
+    legacyIds.has(id) && Boolean(userId && legacySampleMemberIds.has(userId));
+
   const migratedConfessions = (parsed.confessions || [])
-    .filter((c) => !legacySampleConfIds.has(c.id))
+    .filter((c) => !isLegacySeedRecord(c.id, legacySampleConfIds, c.authorId))
     .map((c) => ({
       ...c,
       guildId: c.guildId || activeGuildId,
@@ -403,26 +406,26 @@ export function migratePersistedState(parsed: BotState): { state: BotState; migr
     migratedConfigs.find((g) => g.guildId === activeGuildId) || migratedConfigs[0];
 
   const migratedReplies = (parsed.replies || [])
-    .filter((r) => !legacySampleReplyIds.has(r.id))
+    .filter((r) => !isLegacySeedRecord(r.id, legacySampleReplyIds, r.authorId))
     .map((r) => ({
       ...r,
       guildId: r.guildId || activeGuildId,
     }));
   const migratedPolls = (parsed.polls || [])
-    .filter((p) => !legacySamplePollIds.has(p.id))
+    .filter((p) => !isLegacySeedRecord(p.id, legacySamplePollIds, p.authorId))
     .map((p) => ({
       ...p,
       guildId: p.guildId || activeGuildId,
       voteVisibility: p.voteVisibility || ('during' as const),
     }));
   const migratedReports = (parsed.reports || [])
-    .filter((r) => !legacySampleReportIds.has(r.id))
+    .filter((r) => !isLegacySeedRecord(r.id, legacySampleReportIds, r.reporterId))
     .map((r) => ({
       ...r,
       guildId: r.guildId || activeGuildId,
     }));
   const migratedLogs = (parsed.moderationLogs || [])
-    .filter((l) => !legacySampleLogIds.has(l.id))
+    .filter((l) => !isLegacySeedRecord(l.id, legacySampleLogIds, l.actorId))
     .map((l) => ({
       ...l,
       guildId: l.guildId || activeGuildId,

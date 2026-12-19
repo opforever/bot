@@ -3944,7 +3944,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             nowIso,
           ).state;
           const res = votePoll(currentState, { pollId, userId: interaction.user.id, optionId });
-          callbacks.setState(res.state);
+          if (res.ok || res.state !== currentState) {
+            callbacks.setState(res.state);
+          }
           if (res.ok && res.data) {
             await interaction.update({
               embeds: [buildPublicPollEmbed(res.data)],

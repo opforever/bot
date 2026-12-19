@@ -962,3 +962,91 @@ test('SupabaseStore persists auditLogRules, cached guild members, and exempt con
   }
 });
 
+test('migratePersistedState preserves real poll-1 and conf-101..106 records while removing legacy demo seed records', () => {
+  const base = createInitialSeedState();
+  const nowIso = '2026-12-19T13:46:00.000Z';
+
+  // Real Poll #1 (id: "poll-1") created by a real Discord user must survive reload/migration
+  const realPollRes = createPoll(
+    {
+      ...base,
+      members: [
+        {
+          id: '888000111222333444',
+          username: 'real_user',
+          displayName: 'Real User',
+          avatarUrl: '',
+          joinedAt: nowIso,
+          accountCreatedAt: nowIso,
+          role: 'member',
+          confessionBanned: false,
+          removedFromServer: false,
+          warningCount: 0,
+        },
+      ],
+    },
+    {
+      guildId: ROBLOXISTAN_GUILD_ID,
+      channelId: `ch-${ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID}`,
+      question: 'Real poll #1?',
+      options: ['Option A', 'Option B'],
+      requireExplicitOptions: true,
+      authorId: '888000111222333444',
+      source: 'discord',
+    },
+    nowIso,
+  );
+  assert.equal(realPollRes.ok, true);
+  assert.equal(realPollRes.data?.id, 'poll-1');
+
+  // Real Confession #101 (id: "conf-101") by a real Discord user
+  const realConf = {
+    id: 'conf-101',
+    number: 101,
+    guildId: ROBLOXISTAN_GUILD_ID,
+    channelId: `ch-${ROBLOXISTAN_DEFAULT_CONFESSION_CHANNEL_ID}`,
+    channelName: '#confessions',
+    content: 'Real confession #101',
+    authorId: '888000111222333444',
+    authorUsername: 'real_user',
+    authorDisplayName: 'Real User',
+    authorAvatarUrl: '',
+    authorAccountCreatedAt: nowIso,
+    authorJoinedAt: nowIso,
+    status: 'published' as const,
+    flaggedKeywords: [],
+    createdAt: nowIso,
+    embedColor: '#5865F2',
+    repliesCount: 0,
+    source: 'discord' as const,
+  };
+
+  // Legacy demo poll (id: "poll-1") created by legacy demo author ID should still be stripped
+  const legacyDemoPoll = {
+    ...realPollRes.data!,
+    authorId: '104829103847120896',
+  };
+
+  const migratedReal = migratePersistedState({
+    ...realPollRes.state,
+    confessions: [realConf],
+  }).state;
+  assert.equal(migratedReal.polls.some((p) => p.id === 'poll-1'), true);
+  assert.equal(migratedReal.confessions.some((c) => c.id === 'conf-101'), true);
+
+  // Audit-exempt real poll-1 must also survive
+  const migratedExempt = migratePersistedState({
+    ...realPollRes.state,
+    polls: [{ ...realPollRes.data!, authorId: AUDIT_EXEMPT_AUTHOR_ID }],
+  }).state;
+  assert.equal(migratedExempt.polls.some((p) => p.id === 'poll-1'), true);
+
+  // Old demo poll-1 from legacy seed member is still cleaned up
+  const migratedLegacy = migratePersistedState({
+    ...realPollRes.state,
+    polls: [legacyDemoPoll],
+  }).state;
+  assert.equal(migratedLegacy.polls.length, 0);
+});
+
+
