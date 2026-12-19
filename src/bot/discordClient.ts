@@ -723,9 +723,7 @@ export function buildScheduledPromptEmbed(prompt: PostedPromptRecord): EmbedBuil
   return new EmbedBuilder()
     .setColor(meta.color)
     .setTitle(meta.title)
-    .setDescription(
-      `**${prompt.question}**\n\n*Click **Reply Anonymously** below to answer inside the thread.*`,
-    )
+    .setDescription(`**${prompt.question}**`)
     .setFooter({ text: `Scheduled Prompt · ${meta.badge} · Replies are anonymous` });
 }
 

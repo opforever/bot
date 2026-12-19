@@ -1631,14 +1631,14 @@ test('scheduled AI prompts sanitize intervals, track due times, back off on erro
   let state = createTestFixtureState();
   const t0 = '2026-12-19T12:00:00.000Z';
 
-  // Clamp interval below minimum (15m) and compute nextPostAt when enabled
+  // Clamp interval below minimum (1m) and compute nextPostAt when enabled
   const enabledRes = updateSettings(
     state,
     {
       autoBlockKeywords: ['badspam'],
       scheduledPrompts: {
         enabled: true,
-        intervalMinutes: 5,
+        intervalMinutes: 0,
         spiceLevel: 'mixed',
       },
     },
@@ -1648,11 +1648,11 @@ test('scheduled AI prompts sanitize intervals, track due times, back off on erro
   state = enabledRes.state;
   const pCfg1 = state.settings.scheduledPrompts!;
   assert.equal(pCfg1.enabled, true);
-  assert.equal(pCfg1.intervalMinutes, 15);
+  assert.equal(pCfg1.intervalMinutes, 1);
   assert.equal(pCfg1.spiceLevel, 'mixed');
-  assert.equal(pCfg1.nextPostAt, '2026-12-19T12:15:00.000Z');
-  assert.equal(isScheduledPromptDue(pCfg1, Date.parse('2026-12-19T12:10:00.000Z')), false);
-  assert.equal(isScheduledPromptDue(pCfg1, Date.parse('2026-12-19T12:15:00.000Z')), true);
+  assert.equal(pCfg1.nextPostAt, '2026-12-19T12:01:00.000Z');
+  assert.equal(isScheduledPromptDue(pCfg1, Date.parse('2026-12-19T12:00:30.000Z')), false);
+  assert.equal(isScheduledPromptDue(pCfg1, Date.parse('2026-12-19T12:01:00.000Z')), true);
 
   // Switch interval to 2 hours (120m) -> updates nextPostAt cleanly
   state = updateSettings(

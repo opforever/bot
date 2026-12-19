@@ -20,6 +20,10 @@ interface SettingsViewProps {
 }
 
 const PROMPT_INTERVAL_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 1, label: 'Every 1 minute' },
+  { value: 5, label: 'Every 5 minutes' },
+  { value: 15, label: 'Every 15 minutes' },
+  { value: 30, label: 'Every 30 minutes' },
   { value: 60, label: 'Every 1 hour' },
   { value: 120, label: 'Every 2 hours' },
   { value: 180, label: 'Every 3 hours' },
@@ -247,7 +251,7 @@ export function SettingsView({
           auditLogRules,
           scheduledPrompts: {
             enabled: promptEnabled,
-            intervalMinutes: Math.max(15, Math.min(10080, Math.round(Number(promptIntervalMinutes) || 60))),
+            intervalMinutes: Math.max(1, Math.min(10080, Math.round(Number(promptIntervalMinutes) || 60))),
             spiceLevel: promptSpiceLevel,
             ...(promptChannelId.trim() ? { channelId: promptChannelId.trim() } : {}),
             ...(promptChannelName.trim() ? { channelName: promptChannelName.trim() } : {}),
@@ -566,7 +570,7 @@ export function SettingsView({
   }) => {
     const nextEnabled = override?.enabled ?? promptEnabled;
     const nextInterval = Math.max(
-      15,
+      1,
       Math.min(10080, Math.round(Number(override?.intervalMinutes ?? promptIntervalMinutes) || 60)),
     );
     const nextSpice = override?.spiceLevel ?? promptSpiceLevel;
@@ -613,7 +617,7 @@ export function SettingsView({
       await onSaveSettings({
         scheduledPrompts: {
           enabled: promptEnabled,
-          intervalMinutes: Math.max(15, Math.min(10080, Math.round(Number(promptIntervalMinutes) || 60))),
+          intervalMinutes: Math.max(1, Math.min(10080, Math.round(Number(promptIntervalMinutes) || 60))),
           spiceLevel: promptSpiceLevel,
           ...(promptChannelId.trim() ? { channelId: promptChannelId.trim() } : {}),
           ...(promptChannelName.trim() ? { channelName: promptChannelName.trim() } : {}),
@@ -1438,11 +1442,11 @@ export function SettingsView({
               <input
                 id="prompt-custom-interval-input"
                 type="number"
-                min={15}
+                min={1}
                 max={10080}
                 value={promptIntervalMinutes}
                 onChange={(e) => setPromptIntervalMinutes(Number(e.target.value))}
-                placeholder="Minutes (15 - 10080)"
+                placeholder="Minutes (1 - 10080)"
                 className="w-full mt-1.5 px-3 py-1.5 text-xs font-mono tabular-nums bg-[#0B0E14] text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#5865F2]"
               />
             )}

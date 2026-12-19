@@ -1121,6 +1121,8 @@ test('Discord HTTP Interactions end-to-end: PING, Confess button/modal, Reply bu
     }).toJSON();
     assert.match(String(nsfwEmbed.title), /18\+ NSFW/);
     assert.equal(nsfwEmbed.color, 0xe11d48);
+    assert.equal(nsfwEmbed.description, '**What is your wildest consensual late-night story?**');
+    assert.doesNotMatch(String(nsfwEmbed.description), /Click \*\*Reply Anonymously\*\*/i);
 
     const e2ePrompt = {
       id: 'prompt-e2e-1',

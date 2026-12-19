@@ -329,8 +329,14 @@ export async function createVeilGuardApp(options?: {
         .filter((cfg) => isScheduledPromptDue(cfg.settings.scheduledPrompts))
         .map((cfg) => cfg.guildId);
       for (const gid of dueGuildIds) {
-        const res = await triggerPromptForGuild(gid);
-        if (res.ok) postedCount += 1;
+        try {
+          const res = await triggerPromptForGuild(gid);
+          if (res.ok) postedCount += 1;
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Unexpected scheduled prompt error.';
+          console.warn(`[ScheduledPrompt] Skipped posting for guild ${gid}: ${errMsg}`);
+          updateState(recordPromptError(state, gid, errMsg));
+        }
       }
     } finally {
       promptRunnerBusy = false;

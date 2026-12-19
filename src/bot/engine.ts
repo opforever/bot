@@ -2400,7 +2400,7 @@ export function setNextConfessionNumber(
   };
 }
 
-export const MIN_PROMPT_INTERVAL_MINUTES = 15;
+export const MIN_PROMPT_INTERVAL_MINUTES = 1;
 export const MAX_PROMPT_INTERVAL_MINUTES = 10_080; // 7 days
 export const DEFAULT_PROMPT_INTERVAL_MINUTES = 60; // hourly
 export const VALID_PROMPT_SPICE_LEVELS: ReadonlySet<PromptSpiceLevel> = new Set([

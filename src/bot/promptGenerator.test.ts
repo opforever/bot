@@ -196,4 +196,23 @@ test('generateConfessionPrompt avoids repeats against prompts & confessions loca
   assert.equal(failRes.ok, false);
   assert.equal(authAttempts, 1);
   assert.match(String(failRes.error), /HTTP 401/);
+
+  // HTTP 200 with a JSON error payload still fails cleanly with no question to post
+  const bodyErrRes = await generateConfessionPrompt({
+    spiceLevel: 'normal',
+    config: {
+      apiKey: 'th-bad-key',
+      baseUrl: DEFAULT_TOKENHARBOR_BASE_URL,
+      model: DEFAULT_TOKENHARBOR_MODEL,
+    },
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ error: { message: 'Invalid API token' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    maxAttempts: 2,
+  });
+  assert.equal(bodyErrRes.ok, false);
+  assert.equal(bodyErrRes.question, undefined);
+  assert.match(String(bodyErrRes.error), /Invalid API token/i);
 });

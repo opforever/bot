@@ -447,8 +447,21 @@ export async function generateConfessionPrompt(options: {
       }
 
       const data = (await response.json()) as {
+        error?: { message?: string; code?: string | number } | string;
         choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
       };
+      if (data?.error) {
+        const providerErr =
+          typeof data.error === 'string'
+            ? data.error
+            : data.error.message || JSON.stringify(data.error);
+        return {
+          ok: false,
+          spiceTag,
+          model: config!.model,
+          error: `Token Harbor error: ${providerErr.slice(0, 180)}`,
+        };
+      }
       const rawContent = data?.choices?.[0]?.message?.content;
       const text =
         typeof rawContent === 'string'
@@ -510,7 +523,10 @@ export async function generateConfessionPrompt(options: {
     const result = await attemptOnce(seed, retryReason);
     if (!result.ok || !result.question) {
       lastError = result.error || lastError;
-      if (attempt === maxAttempts || /HTTP 401|HTTP 403|HTTP 404/.test(lastError)) {
+      if (
+        attempt === maxAttempts ||
+        /HTTP 401|HTTP 403|HTTP 404|invalid.*(?:api|key|token)|unauthorized|forbidden/i.test(lastError)
+      ) {
         return { ...result, attempts: attempt };
       }
       continue;
