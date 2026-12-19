@@ -128,6 +128,9 @@ export interface Poll {
   durationLabel?: string;
   endsAt?: string;
   closedAt?: string;
+  resultsMessageId?: string;
+  resultsPostedAt?: string;
+  resultsPending?: boolean;
   discordMessageId?: string;
   discordChannelId?: string;
   status: 'active' | 'closed';

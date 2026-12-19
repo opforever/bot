@@ -725,7 +725,8 @@ export function buildPublicPollPayload(
     const pct = totalVotes > 0 ? Math.round((opt.votes / totalVotes) * 100) : 0;
     const filled = Math.round(pct / 10);
     const bar = '█'.repeat(filled) + '░'.repeat(10 - filled);
-    return `**${idx + 1}. ${opt.label}**\n${bar} \`${opt.votes} votes (${pct}%)\``;
+    const voteWord = opt.votes === 1 ? 'vote' : 'votes';
+    return `**${idx + 1}. ${opt.label}**\n${bar} \`${opt.votes} ${voteWord} (${pct}%)\``;
   });
 
   const endsUnix = poll.endsAt ? Math.floor(Date.parse(poll.endsAt) / 1000) : null;
@@ -738,10 +739,10 @@ export function buildPublicPollPayload(
         : 'Active';
 
   const footerText = !revealVotes
-    ? `${totalVotes} anonymous votes cast · ${formatRemainingPollTime(poll.endsAt)} · Results reveal at end`
+    ? `${totalVotes} anonymous ${totalVotes === 1 ? 'vote' : 'votes'} cast · ${formatRemainingPollTime(poll.endsAt)} · Results reveal at end`
     : closed
-      ? `${totalVotes} total votes · Poll ended (Final results)`
-      : `${totalVotes} total votes · ${formatRemainingPollTime(poll.endsAt)} · Click a button below to vote`;
+      ? `${totalVotes} total ${totalVotes === 1 ? 'vote' : 'votes'} · Poll ended (Final results)`
+      : `${totalVotes} total ${totalVotes === 1 ? 'vote' : 'votes'} · ${formatRemainingPollTime(poll.endsAt)} · Click a button below to vote`;
 
   const colorNum = poll.embedColor ? Number.parseInt(poll.embedColor.replace('#', ''), 16) : 0x5865f2;
   const embed = new EmbedBuilder()
@@ -762,6 +763,51 @@ export function buildPublicPollPayload(
 
 function buildPublicPollEmbed(poll: Poll): EmbedBuilder {
   return buildPublicPollPayload(poll).embed;
+}
+
+export function buildPollResultsEmbed(poll: Poll): EmbedBuilder {
+  const totalVotes = poll.options.reduce((sum, o) => sum + o.votes, 0);
+  const maxVotes = poll.options.reduce((max, o) => Math.max(max, o.votes), 0);
+  const winners = maxVotes > 0 ? poll.options.filter((o) => o.votes === maxVotes) : [];
+
+  let outcomeLine: string;
+  if (totalVotes === 0 || winners.length === 0) {
+    outcomeLine = 'No votes were cast in this poll.';
+  } else if (winners.length === 1) {
+    const win = winners[0];
+    const pct = Math.round((win.votes / totalVotes) * 100);
+    const voteWord = win.votes === 1 ? 'vote' : 'votes';
+    outcomeLine = `🏆 **Winner:** ${win.label} — **${win.votes} ${voteWord} (${pct}%)**`;
+  } else {
+    const pct = Math.round((maxVotes / totalVotes) * 100);
+    const voteWord = maxVotes === 1 ? 'vote' : 'votes';
+    const names = winners.map((w) => w.label).join(', ');
+    outcomeLine = `🤝 **Tie:** ${names} — **${maxVotes} ${voteWord} (${pct}%) each**`;
+  }
+
+  const breakdownLines = poll.options.map((opt, idx) => {
+    const pct = totalVotes > 0 ? Math.round((opt.votes / totalVotes) * 100) : 0;
+    const filled = Math.round(pct / 10);
+    const bar = '█'.repeat(filled) + '░'.repeat(10 - filled);
+    const voteWord = opt.votes === 1 ? 'vote' : 'votes';
+    const isWinner = maxVotes > 0 && opt.votes === maxVotes;
+    return `${isWinner ? '🏆 ' : ''}**${idx + 1}. ${opt.label}**\n${bar} \`${opt.votes} ${voteWord} (${pct}%)\``;
+  });
+
+  const jumpLine =
+    poll.guildId && poll.discordChannelId && poll.discordMessageId
+      ? `\n\n[Jump to original poll](https://discord.com/channels/${poll.guildId}/${poll.discordChannelId}/${poll.discordMessageId})`
+      : '';
+
+  const colorNum = 0x22c55e;
+  const description = `**${poll.question}**\n\n${outcomeLine}\n\n${breakdownLines.join('\n\n')}${jumpLine}`;
+  return new EmbedBuilder()
+    .setColor(colorNum)
+    .setTitle(`📊 Poll Results (#${poll.number})`)
+    .setDescription(description.slice(0, 4096))
+    .setFooter({
+      text: `${totalVotes} total ${totalVotes === 1 ? 'vote' : 'votes'} · Poll ended`,
+    });
 }
 
 function buildPollButtons(poll: Poll): ActionRowBuilder<ButtonBuilder>[] {
@@ -2161,6 +2207,81 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       })
       .catch(() => undefined);
     return true;
+  }
+
+  async function syncClosedPollsInternal(closedPolls: Poll[]) {
+    if (!isDiscordActionReady() || closedPolls.length === 0) return;
+    for (const poll of closedPolls) {
+      const latestBefore = callbacks.getState().polls.find((p) => p.id === poll.id);
+      const effectivePoll: Poll = latestBefore
+        ? { ...latestBefore, ...poll, status: 'closed', closedAt: poll.closedAt || latestBefore.closedAt }
+        : { ...poll, status: 'closed' };
+
+      const guild = await resolveDiscordGuild(effectivePoll.guildId);
+      if (!guild) continue;
+      const ch = await resolveGuildTextChannel(
+        guild,
+        effectivePoll.discordChannelId,
+        effectivePoll.channelName,
+      );
+      if (!ch) continue;
+
+      if (effectivePoll.discordMessageId) {
+        const msg = await ch.messages.fetch(effectivePoll.discordMessageId).catch(() => null);
+        if (msg) {
+          await msg
+            .edit({
+              embeds: [buildPublicPollEmbed(effectivePoll)],
+              components: buildPollButtons(effectivePoll),
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      // Post final results announcement message exactly once per poll
+      if (effectivePoll.resultsPostedAt || effectivePoll.resultsMessageId) {
+        continue;
+      }
+
+      const sendPayload: Record<string, any> = {
+        embeds: [buildPollResultsEmbed(effectivePoll)],
+        allowedMentions: { repliedUser: false },
+        ...(effectivePoll.discordMessageId
+          ? {
+              reply: {
+                messageReference: effectivePoll.discordMessageId,
+                failIfNotExists: false,
+              },
+            }
+          : {}),
+      };
+
+      const posted = await ch.send(sendPayload).catch((err: unknown) => {
+        console.warn(
+          '[VeilGuard] Failed posting poll results announcement:',
+          err instanceof Error ? err.message : err,
+        );
+        return null;
+      });
+
+      if (posted) {
+        const postedAt = new Date().toISOString();
+        const latest = callbacks.getState();
+        callbacks.setState({
+          ...latest,
+          polls: latest.polls.map((p) =>
+            p.id === effectivePoll.id
+              ? {
+                  ...p,
+                  resultsMessageId: posted.id || p.resultsMessageId,
+                  resultsPostedAt: postedAt,
+                  resultsPending: false,
+                }
+              : p,
+          ),
+        });
+      }
+    }
   }
 
   async function handleSlashCommand(interaction: any) {
@@ -3953,6 +4074,13 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
               components: buildPollButtons(res.data),
             });
           } else {
+            const justClosedPoll =
+              res.state !== currentState
+                ? res.state.polls.find((p) => p.id === pollId && p.status === 'closed')
+                : undefined;
+            if (justClosedPoll) {
+              trackBackgroundTask(syncClosedPollsInternal([justClosedPoll]));
+            }
             await interaction.reply({
               content: res.error || 'Unable to vote.',
               ephemeral: true,
@@ -5123,23 +5251,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       await markRemovedInGuildInternal(confession, removedBy);
     },
     syncClosedPolls: async (closedPolls: Poll[]) => {
-      if (!isDiscordActionReady()) return;
-      for (const poll of closedPolls) {
-        if (!poll.discordMessageId) continue;
-        const guild = await resolveDiscordGuild(poll.guildId);
-        if (!guild) continue;
-        const ch = await resolveGuildTextChannel(guild, poll.discordChannelId, poll.channelName);
-        if (!ch) continue;
-        const msg = await ch.messages.fetch(poll.discordMessageId).catch(() => null);
-        if (msg) {
-          await msg
-            .edit({
-              embeds: [buildPublicPollEmbed(poll)],
-              components: buildPollButtons(poll),
-            })
-            .catch(() => undefined);
-        }
-      }
+      await syncClosedPollsInternal(closedPolls);
     },
     kickGuildMember: async (userId: string, reason: string, targetGuildId?: string) => {
       if (!isDiscordActionReady()) {

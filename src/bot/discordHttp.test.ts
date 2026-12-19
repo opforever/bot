@@ -135,6 +135,19 @@ test('serializeDiscordPayload serializes builders, Components V2 containers, and
       ),
     );
   assert.equal(typeof modal.toJSON, 'function');
+
+  const res3 = serializeDiscordPayload({
+    embeds: [embed],
+    reply: { messageReference: '123456789012345678', failIfNotExists: false },
+    allowedMentions: { repliedUser: false },
+  });
+  assert.deepEqual(res3.body.message_reference, {
+    message_id: '123456789012345678',
+    fail_if_not_exists: false,
+  });
+  assert.deepEqual(res3.body.allowed_mentions, {
+    replied_user: false,
+  });
 });
 
 test('createHttpInteractionBridge extracts slash options, Components V2 Label modal inputs, and uploads', async () => {
@@ -1036,6 +1049,61 @@ test('Discord HTTP Interactions end-to-end: PING, Confess button/modal, Reply bu
       state.members.find((m) => m.id === '555000000000000009')?.confessionBanned,
       false,
     );
+
+    // 19. Closing a poll edits the original message (locks buttons), posts a NEW results announcement replying without ping, and never double-posts
+    const pollBeforeClose = state.polls.find((p) => p.id === createdPoll.id)!;
+    const closedPoll = {
+      ...pollBeforeClose,
+      status: 'closed' as const,
+      closedAt: new Date().toISOString(),
+      resultsPending: true,
+    };
+    state = {
+      ...state,
+      polls: state.polls.map((p) => (p.id === closedPoll.id ? closedPoll : p)),
+    };
+    const postsBeforeResults = recordedDiscordRequests.filter(
+      (r) => r.method === 'POST' && r.path === `/v10/channels/${TEST_CHANNEL_ID}/messages`,
+    ).length;
+
+    await bot.syncClosedPolls([closedPoll]);
+
+    const postsAfterFirst = recordedDiscordRequests.filter(
+      (r) => r.method === 'POST' && r.path === `/v10/channels/${TEST_CHANNEL_ID}/messages`,
+    );
+    assert.equal(postsAfterFirst.length, postsBeforeResults + 1);
+    const resultsPost = postsAfterFirst[postsAfterFirst.length - 1];
+    assert.equal(resultsPost.body.embeds[0].title, `📊 Poll Results (#${closedPoll.number})`);
+    assert.match(String(resultsPost.body.embeds[0].description), /🏆 \*\*Winner:\*\* Pizza — \*\*1 vote \(100%\)\*\*/);
+    assert.equal(resultsPost.body.message_reference?.message_id, closedPoll.discordMessageId);
+    assert.equal(resultsPost.body.message_reference?.fail_if_not_exists, false);
+    assert.equal(resultsPost.body.allowed_mentions?.replied_user, false);
+
+    const originalPollEdit = recordedDiscordRequests.find(
+      (r) =>
+        r.method === 'PATCH' &&
+        r.path === `/v10/channels/${TEST_CHANNEL_ID}/messages/${closedPoll.discordMessageId}` &&
+        Array.isArray(r.body?.embeds),
+    );
+    assert.ok(originalPollEdit, 'Expected original poll message to be edited on close');
+    assert.ok(
+      originalPollEdit.body.components
+        .flatMap((row: any) => row.components || [])
+        .every((btn: any) => btn.disabled === true),
+      'Expected vote buttons to be disabled on closed poll',
+    );
+
+    const persistedClosedPoll = state.polls.find((p) => p.id === closedPoll.id)!;
+    assert.ok(persistedClosedPoll.resultsMessageId);
+    assert.ok(persistedClosedPoll.resultsPostedAt);
+    assert.equal(persistedClosedPoll.resultsPending, false);
+
+    // Second sync call must NOT double-post results
+    await bot.syncClosedPolls([closedPoll]);
+    const postsAfterSecond = recordedDiscordRequests.filter(
+      (r) => r.method === 'POST' && r.path === `/v10/channels/${TEST_CHANNEL_ID}/messages`,
+    ).length;
+    assert.equal(postsAfterSecond, postsBeforeResults + 1);
   } finally {
     await bot.stop();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));

@@ -204,7 +204,16 @@ export async function createVeilGuardApp(options?: {
     const expiredCheck = closeExpiredPolls(state);
     if (expiredCheck.closedPolls.length > 0) {
       updateState(expiredCheck.state);
-      await discordBot.syncClosedPolls(expiredCheck.closedPolls);
+    }
+    const pendingAnnouncements = state.polls.filter(
+      (p) => p.status === 'closed' && p.resultsPending === true && !p.resultsPostedAt && !p.resultsMessageId,
+    );
+    const toSyncMap = new Map<string, typeof pendingAnnouncements[number]>();
+    for (const p of expiredCheck.closedPolls) toSyncMap.set(p.id, p);
+    for (const p of pendingAnnouncements) toSyncMap.set(p.id, p);
+    const toSync = Array.from(toSyncMap.values());
+    if (toSync.length > 0) {
+      await discordBot.syncClosedPolls(toSync);
       if (serverless) {
         await flushPersistence();
       }

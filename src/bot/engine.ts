@@ -1628,7 +1628,9 @@ export function votePoll(
         ? {
             ...prevState,
             polls: prevState.polls.map((p) =>
-              p.id === poll.id ? { ...p, status: 'closed' as const, closedAt: nowIso } : p,
+              p.id === poll.id
+                ? { ...p, status: 'closed' as const, closedAt: nowIso, resultsPending: true }
+                : p,
             ),
           }
         : prevState;
@@ -1759,6 +1761,7 @@ export function closePoll(
     ...poll,
     status: 'closed',
     closedAt: poll.closedAt || nowIso,
+    ...(poll.resultsPostedAt ? {} : { resultsPending: true }),
   };
   return {
     ok: true,
@@ -1782,7 +1785,12 @@ export function closeExpiredPolls(
   const updatedPolls = prevState.polls.map((poll) => {
     if (poll.status === 'active' && isPollExpired(poll, nowMs)) {
       changed = true;
-      const closed: Poll = { ...poll, status: 'closed', closedAt: nowIso };
+      const closed: Poll = {
+        ...poll,
+        status: 'closed',
+        closedAt: nowIso,
+        ...(poll.resultsPostedAt ? {} : { resultsPending: true }),
+      };
       closedPolls.push(closed);
       return closed;
     }

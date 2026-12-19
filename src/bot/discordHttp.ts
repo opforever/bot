@@ -111,6 +111,22 @@ export function serializeDiscordPayload(payload: Record<string, any> | string): 
   if (flags !== undefined) {
     body.flags = flags;
   }
+  if (payload.reply && typeof payload.reply === 'object' && payload.reply.messageReference) {
+    body.message_reference = {
+      message_id: String(payload.reply.messageReference),
+      fail_if_not_exists: Boolean(payload.reply.failIfNotExists ?? false),
+    };
+  }
+  if (payload.allowedMentions && typeof payload.allowedMentions === 'object') {
+    body.allowed_mentions = {
+      ...(payload.allowedMentions.repliedUser !== undefined
+        ? { replied_user: Boolean(payload.allowedMentions.repliedUser) }
+        : {}),
+      ...(Array.isArray(payload.allowedMentions.parse)
+        ? { parse: payload.allowedMentions.parse }
+        : {}),
+    };
+  }
 
   let files: RawFile[] | undefined;
   if (Array.isArray(payload.files) && payload.files.length > 0) {

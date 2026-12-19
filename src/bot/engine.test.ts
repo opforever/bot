@@ -58,6 +58,7 @@ import {
   buildCustomPollDurationModal,
   buildPollAuditPayload,
   buildPollBuilderComponents,
+  buildPollResultsEmbed,
   buildPublicConfessionPayload,
   buildPublicPollPayload,
   buildReplyAuditPayload,
@@ -1514,6 +1515,109 @@ test('resolveConfessionReference matches #N, N, links, and message IDs while sco
   assert.equal(unbannedStatus.bannedConfessionContent, undefined);
 });
 
+test('poll closing sets resultsPending and buildPollResultsEmbed renders winner, tie, zero-votes, and singular vote copy', () => {
+  const base = createTestFixtureState();
 
+  // 1. Single winner poll (with 1 vote to verify singular "1 vote" grammar)
+  const p1 = createPoll(
+    base,
+    {
+      channelId: 'ch-confessions',
+      question: 'Best lunch?',
+      options: ['Ramen', 'Tacos'],
+      requireExplicitOptions: true,
+      durationSeconds: 300,
+      authorId: 'member-1',
+    },
+    '2026-12-19T10:00:00.000Z',
+  );
+  assert.equal(p1.ok, true);
+  const v1 = votePoll(
+    p1.state,
+    { pollId: p1.data!.id, userId: 'member-2', optionId: p1.data!.options[0].id },
+    '2026-12-19T10:01:00.000Z',
+  );
+  assert.equal(v1.ok, true);
+  const expired = closeExpiredPolls(v1.state, '2026-12-19T10:06:00.000Z');
+  assert.equal(expired.closedPolls.length, 1);
+  const closedWinner = {
+    ...expired.closedPolls[0],
+    discordChannelId: '123456789012345678',
+    discordMessageId: '999888777666555444',
+  };
+  assert.equal(closedWinner.resultsPending, true);
 
+  const winnerEmbed = buildPollResultsEmbed(closedWinner).toJSON();
+  assert.equal(winnerEmbed.title, `📊 Poll Results (#${closedWinner.number})`);
+  assert.match(String(winnerEmbed.description), /🏆 \*\*Winner:\*\* Ramen — \*\*1 vote \(100%\)\*\*/);
+  assert.match(String(winnerEmbed.description), /`1 vote \(100%\)`/);
+  assert.match(String(winnerEmbed.description), /`0 votes \(0%\)`/);
+  assert.match(
+    String(winnerEmbed.description),
+    /\[Jump to original poll\]\(https:\/\/discord\.com\/channels\/[^/]+\/123456789012345678\/999888777666555444\)/,
+  );
+  assert.equal(winnerEmbed.footer?.text, '1 total vote · Poll ended');
 
+  const publicWinnerEmbed = buildPublicPollPayload(closedWinner).embed.toJSON();
+  assert.match(String(publicWinnerEmbed.description), /`1 vote \(100%\)`/);
+  assert.equal(publicWinnerEmbed.footer?.text, '1 total vote · Poll ended (Final results)');
+
+  // 2. Tie poll (plural "2 votes each")
+  const p2 = createPoll(
+    expired.state,
+    {
+      channelId: 'ch-confessions',
+      question: 'Movie night?',
+      options: ['Sci-Fi', 'Comedy', 'Horror'],
+      requireExplicitOptions: true,
+      authorId: 'member-1',
+    },
+    '2026-12-19T11:00:00.000Z',
+  );
+  assert.equal(p2.ok, true);
+  let s2 = p2.state;
+  for (const [uid, idx] of [
+    ['member-1', 0],
+    ['member-2', 0],
+    ['mod-1', 1],
+    ['admin-1', 1],
+  ] as const) {
+    s2 = votePoll(
+      s2,
+      { pollId: p2.data!.id, userId: uid, optionId: p2.data!.options[idx].id },
+      '2026-12-19T11:01:00.000Z',
+    ).state;
+  }
+  const closedTie = closePoll(
+    s2,
+    { pollId: p2.data!.id, actorId: 'admin-1' },
+    '2026-12-19T11:02:00.000Z',
+  );
+  assert.equal(closedTie.ok, true);
+  assert.equal(closedTie.data?.resultsPending, true);
+  const tieEmbed = buildPollResultsEmbed(closedTie.data!).toJSON();
+  assert.match(String(tieEmbed.description), /🤝 \*\*Tie:\*\* Sci-Fi, Comedy — \*\*2 votes \(50%\) each\*\*/);
+  assert.equal(tieEmbed.footer?.text, '4 total votes · Poll ended');
+
+  // 3. Zero-vote poll
+  const p3 = createPoll(
+    closedTie.state,
+    {
+      channelId: 'ch-confessions',
+      question: 'Silent poll?',
+      options: ['Yes', 'No'],
+      requireExplicitOptions: true,
+      authorId: 'member-1',
+    },
+    '2026-12-19T12:00:00.000Z',
+  );
+  const closedZero = closePoll(
+    p3.state,
+    { pollId: p3.data!.id, actorId: 'admin-1' },
+    '2026-12-19T12:01:00.000Z',
+  ).data!;
+  assert.equal(closedZero.resultsPending, true);
+  const zeroEmbed = buildPollResultsEmbed(closedZero).toJSON();
+  assert.match(String(zeroEmbed.description), /No votes were cast in this poll\./);
+  assert.equal(zeroEmbed.footer?.text, '0 total votes · Poll ended');
+});
