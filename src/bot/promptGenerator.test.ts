@@ -90,7 +90,7 @@ test('similarity detection catches exact matches and close paraphrases while all
   // Topic seed picker avoids overlapping seeds
   const seed = pickFreshTopicSeed(
     'normal',
-    ['What unpopular food or drink opinion will you defend forever?'],
+    ['What food opinion would start a fight at the dinner table?'],
     new Set(),
     0,
   );
@@ -215,4 +215,36 @@ test('generateConfessionPrompt avoids repeats against prompts & confessions loca
   assert.equal(bodyErrRes.ok, false);
   assert.equal(bodyErrRes.question, undefined);
   assert.match(String(bodyErrRes.error), /Invalid API token/i);
+
+  // Robotic BuzzFeed em-dash draft retries for a shorter, blunter question
+  const clicheResponses = [
+    'What is the most petty thing you did after a breakup—deleted their playlist, unfollowed their mom, ate the leftovers?',
+    'Who do you pretend to like even though you cannot stand them?',
+  ];
+  let clicheIdx = 0;
+  let sawRewriteHint = false;
+  const clicheRes = await generateConfessionPrompt({
+    spiceLevel: 'pg13',
+    config: {
+      apiKey: 'th-unit-key',
+      baseUrl: DEFAULT_TOKENHARBOR_BASE_URL,
+      model: DEFAULT_TOKENHARBOR_MODEL,
+    },
+    fetchImpl: async (_url, init) => {
+      const payload = JSON.parse(String(init?.body || '{}'));
+      if (String(payload?.messages?.[1]?.content || '').includes('Rewrite shorter and blunter')) {
+        sawRewriteHint = true;
+      }
+      const content = clicheResponses[clicheIdx++] || clicheResponses[clicheResponses.length - 1];
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+    maxAttempts: 3,
+  });
+  assert.equal(clicheRes.ok, true);
+  assert.equal(clicheRes.attempts, 2);
+  assert.equal(sawRewriteHint, true);
+  assert.equal(clicheRes.question, 'Who do you pretend to like even though you cannot stand them?');
 });

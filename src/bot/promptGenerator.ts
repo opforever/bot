@@ -38,52 +38,52 @@ const STOPWORDS = new Set([
 
 export const TOPIC_SEEDS: Record<ResolvedPromptSpiceTag, string[]> = {
   normal: [
-    'an unpopular food or drink opinion you will defend forever',
-    'a harmless weird habit you only do when completely alone',
-    'a childhood memory or misconception you believed way too long',
-    'the pettiest grudge you still secretly hold',
-    'a dumb money purchase you genuinely regret (or do not regret)',
-    'a time you pretended to know something and nearly got caught',
-    'an awkward social moment that still replays in your head at 3am',
-    'a movie, song, or game everyone loves that you secretly dislike',
-    'the funniest white lie you told to get out of plans',
-    'a skill you completely faked on a resume, group project, or in real life',
-    'a weird superstition or ritual you still follow',
-    'something nostalgic from years ago you desperately miss',
-    'a moment where you accidentally overheard something you were not supposed to',
-    'the worst advice you ever gave someone that somehow worked (or backfired)',
+    'a food opinion that would start a fight at the table',
+    'something you stole or took as a kid and never felt bad about',
+    'a friend you secretly stopped liking and why',
+    'the worst lie you kept going for way too long',
+    'a rumor about you that was actually true',
+    'something everyone pretends to like that is actually trash',
+    'a moment you realized you were the problem',
+    'something you do alone that would ruin your reputation',
+    'the dumbest way you ever got caught lying',
+    'a secret grudge you still have not let go of',
+    'a text you accidentally sent to the wrong person',
+    'something you faked knowing until it got out of hand',
+    'the pettiest reason you ever cut someone off',
+    'something harmless you judge people way too hard for',
   ],
   pg13: [
-    'a crush you never admitted to and how it ended',
-    'the most questionable text you sent late at night',
-    'a red flag in someone else that you shamelessly ignored',
-    'a white lie you told a friend or partner that snowballed',
-    'a time you stalked someone’s socials a little too deeply',
-    'a secret jealousy you felt toward someone in your circle',
-    'a situationship lesson you learned the hard way',
-    'something petty you did right after an argument or breakup',
-    'a rumor about yourself that was actually true (or hilariously wrong)',
-    'an embarrassing DM, screenshot, or wrong-chat mistake',
-    'a time you gave someone the silent treatment instead of explaining',
-    'a toxic habit you used to defend in yourself',
-    'the sneakiest thing you ever pulled off without getting caught',
-    'a compliment or confession you typed out and deleted before hitting send',
+    'someone you know right now you would hook up with if nobody found out',
+    'the biggest lie you told someone you were talking to or dating',
+    'a text sitting in your drafts you are too scared to send',
+    'who you were actually thinking about when you entertained an ex',
+    'a red flag you walked straight into anyway',
+    'the sneakiest thing you hid from your parents or partner',
+    'someone you stalk way too much on social media',
+    'a time you cheated on something and got away with it',
+    'the most jealous you have been over someone who was not even yours',
+    'a secret you know about a friend that would start drama if it leaked',
+    'someone you act cool with even though you cannot stand them',
+    'a rebound or situationship you still regret',
+    'the worst thing you said behind someone else’s back',
+    'a 2am decision you woke up immediately regretting',
   ],
   nsfw: [
-    'a surprisingly specific turn-on most people would not expect',
-    'an instant turn-off or ick that ruined the mood immediately',
-    'your boldest or most unexpected consensual dating story',
-    'a late-night fantasy you have never said out loud',
-    'an awkward or hilarious bedroom fail you can laugh about now',
-    'a risky or sneaky place you once fooled around with a partner',
-    'the worst hookup or romantic decision you blamed on late-night boredom',
-    'a bold message or voice note that unexpectedly worked on someone',
-    'something spicy you used to think was weird until you actually tried it',
-    'a dating app match or date that took a wildly unexpected turn',
-    'a romantic double standard or secret preference you keep quiet about',
-    'a memorable flirtatious moment with a stranger that never went further',
-    'the biggest difference between what you act like in public versus behind closed doors',
-    'a consensual adult boundary or desire you wish more partners asked about',
+    'a turn-on you have that would shock your friends',
+    'the fastest thing that ever killed the mood for you',
+    'the riskiest place you have ever hooked up with someone',
+    'something you tried in bed and immediately regretted',
+    'a fantasy you would never say out loud in person',
+    'your worst morning-after story',
+    'someone off-limits you have thought about hooking up with',
+    'a preference or kink you hide because people would judge you',
+    'the dumbest reason you ever agreed to a hookup',
+    'a sneaky late-night linkup that almost got caught',
+    'something dirty you secretly wish someone would say or do to you',
+    'the biggest lie you ever told about your experience or body count',
+    'the wildest thing you did just because you were horny and bored',
+    'a double standard you have when it comes to sex or dating',
   ],
 };
 
@@ -289,23 +289,41 @@ export function resolveEffectiveSpiceTag(
 
 function buildStyleInstructions(tag: ResolvedPromptSpiceTag): string {
   if (tag === 'normal') {
-    return (
-      'Tone: Normal / chill / relatable. Ask an engaging everyday confession question about ' +
-      'friendships, unpopular opinions, habits, nostalgia, funny fails, school/work drama, or secret thoughts.'
-    );
+    return [
+      'Vibe: casual, real, slightly unhinged everyday truth (not wholesome or corporate).',
+      'Tone examples (DO NOT copy these, just match the blunt short style):',
+      '- "What rumor about you was actually true?"',
+      '- "Who did you quietly stop liking and what was the final straw?"',
+      '- "What is the dumbest thing you lied about that went way too far?"',
+    ].join('\n');
   }
   if (tag === 'pg13') {
-    return (
-      'Tone: PG-13 / bold / teasing. Ask a juicy, messy, or flirty question about crushes, ' +
-      'situationships, white lies, secret jealousy, embarrassing texts, red flags, or late-night thoughts.'
-    );
+    return [
+      'Vibe: messy, direct, juicy, late-night group chat energy. Ask real drama/crush/lie questions.',
+      'Tone examples (DO NOT copy these, just match the blunt short style):',
+      '- "Who do you act cool with that you actually cannot stand?"',
+      '- "What text is sitting in your drafts that you will never send?"',
+      '- "What secret do you know about a friend that would ruin everything?"',
+    ].join('\n');
   }
-  return (
-    'Tone: 18+ / spicy / NSFW (consensual adults only). Ask a bold, juicy, adult confession question ' +
-    'about turn-ons, biggest icks, wildest dating stories, secret fantasies, late-night confessions, ' +
-    'or hookup regrets. Keep it strictly consensual, legal, and about adults — never involve minors, ' +
-    'violence, self-harm, or non-consensual content.'
-  );
+  return [
+    'Vibe: blunt, unapologetic 18+ adult confession prompt (consensual adults only). No corny euphemisms, no playful "oopsie/squeak/hilarious" phrasing—ask like a real adult in a late-night server.',
+    'Keep it strictly consensual, legal, and about adults — never involve minors, violence, self-harm, or non-consensual content.',
+    'Tone examples (DO NOT copy these, just match the blunt short style):',
+    '- "What is the riskiest place you have hooked up with someone?"',
+    '- "What turn-on do you have that would shock everyone here?"',
+    '- "What is the dumbest reason you agreed to a hookup?"',
+  ].join('\n');
+}
+
+function looksClicheOrRobotic(text: string): boolean {
+  // Catch BuzzFeed / LLM em-dash example lists like "...breakup—deleted X, unfollowed Y, ate Z?"
+  if (/[—–]|--/.test(text) && /,/.test(text)) return true;
+  if (/\b(?:bedroom fail|off-script|laugh about now|ate the leftovers|you can laugh)\b/i.test(text)) {
+    return true;
+  }
+  if (text.split(/\s+/).length > 24) return true;
+  return false;
 }
 
 export function cleanGeneratedQuestion(raw: string): string {
@@ -386,23 +404,26 @@ export async function generateConfessionPrompt(options: {
   ];
 
   const systemPrompt = [
-    'You write a single short, scroll-stopping anonymous confession question for a Discord server.',
+    'You write one short, blunt anonymous confession question for a Discord server.',
     buildStyleInstructions(spiceTag),
-    'Rules:',
-    '- Output ONLY the question text (1 sentence, 8 to 28 words).',
-    '- No preamble, no quotes, no hashtags, no numbering, no emojis at the start.',
-    '- Make it completely distinct in topic and phrasing from any previously asked questions.',
-    '- Make it easy for anyone to reply anonymously with a story or hot take.',
+    'Strict rules:',
+    '- Output ONLY the question itself (1 short direct sentence, 6 to 18 words max).',
+    '- Sound like a real human typing in Discord—NOT an AI, podcast host, or BuzzFeed article.',
+    '- NEVER use em-dashes (—) or tack on a list of examples at the end like "did you X, Y, or Z?".',
+    '- NEVER use corny filler words like "hilarious", "awkward fail", "off-script", or "laugh about now".',
+    '- No quotes, no hashtags, no numbering, no emojis, no labels like NSFW or PG-13.',
+    '- Do not repeat or rephrase any previously asked question.',
   ].join('\n');
 
   const maxAttempts = Math.max(1, Math.min(4, options.maxAttempts ?? 3));
   const usedSeeds = new Set<string>();
   const rejectedCandidates: string[] = [];
+  let pendingRetryReason: string | undefined;
 
   const attemptOnce = async (topicSeed: string, retryReason?: string): Promise<GeneratePromptResult> => {
     const promptLines = [
-      `Topic direction for this question: ${topicSeed}.`,
-      'Write one fresh, original question about that topic.',
+      `Loose topic angle: ${topicSeed}.`,
+      'Write one short, blunt, natural question inspired by it (do NOT copy the angle word-for-word, no em-dashes, no example lists).',
     ];
     if (recentPromptExamples.length > 0) {
       promptLines.push(
@@ -430,8 +451,8 @@ export async function generateConfessionPrompt(options: {
             { role: 'system', content: systemPrompt },
             { role: 'user', content: promptLines.join('\n\n') },
           ],
-          temperature: 1.05,
-          max_tokens: 180,
+          temperature: 0.95,
+          max_tokens: 120,
         }),
         signal: controller.signal,
       });
@@ -513,14 +534,7 @@ export async function generateConfessionPrompt(options: {
     );
     usedSeeds.add(seed);
 
-    const retryReason =
-      rejectedCandidates.length > 0
-        ? `Your previous candidate(s) were too similar to earlier posts (${rejectedCandidates
-            .map((q) => `"${q.slice(0, 90)}"`)
-            .join(', ')}). Pick a completely different theme and wording.`
-        : undefined;
-
-    const result = await attemptOnce(seed, retryReason);
+    const result = await attemptOnce(seed, pendingRetryReason);
     if (!result.ok || !result.question) {
       lastError = result.error || lastError;
       if (
@@ -536,12 +550,24 @@ export async function generateConfessionPrompt(options: {
       ...localComparisonTexts,
       ...rejectedCandidates,
     ]);
-    if (!matchedSimilar) {
-      return { ...result, attempts: attempt };
+    if (matchedSimilar) {
+      rejectedCandidates.push(result.question);
+      pendingRetryReason = `Your previous candidate(s) were too similar to earlier posts (${rejectedCandidates
+        .map((q) => `"${q.slice(0, 90)}"`)
+        .join(', ')}). Pick a completely different theme and wording.`;
+      lastError = 'Generated question was too similar to a previous question or confession.';
+      continue;
     }
 
-    rejectedCandidates.push(result.question);
-    lastError = 'Generated question was too similar to a previous question or confession.';
+    if (attempt < maxAttempts && looksClicheOrRobotic(result.question)) {
+      rejectedCandidates.push(result.question);
+      pendingRetryReason =
+        `Rewrite shorter and blunter without any em-dash, example list, or corny wording. Rejected draft: "${result.question.slice(0, 100)}".`;
+      lastError = 'Generated question sounded too long or robotic.';
+      continue;
+    }
+
+    return { ...result, attempts: attempt };
   }
 
   return {

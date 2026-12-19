@@ -1119,8 +1119,10 @@ test('Discord HTTP Interactions end-to-end: PING, Confess button/modal, Reply bu
       createdAt: new Date().toISOString(),
       model: 'deepseek-v4.1-flash:free',
     }).toJSON();
-    assert.match(String(nsfwEmbed.title), /18\+ NSFW/);
-    assert.equal(nsfwEmbed.color, 0xe11d48);
+    assert.equal(nsfwEmbed.title, 'Anonymous Question (#1)');
+    assert.equal(nsfwEmbed.color, 0x5865f2);
+    assert.equal(nsfwEmbed.footer?.text, 'Replies are anonymous');
+    assert.doesNotMatch(JSON.stringify(nsfwEmbed), /NSFW|PG-13|Spicy|General|Scheduled Prompt/i);
     assert.equal(nsfwEmbed.description, '**What is your wildest consensual late-night story?**');
     assert.doesNotMatch(String(nsfwEmbed.description), /Click \*\*Reply Anonymously\*\*/i);
 

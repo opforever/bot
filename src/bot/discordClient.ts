@@ -713,18 +713,11 @@ function buildRemovedConfessionActionRow(): ActionRowBuilder<ButtonBuilder> {
 }
 
 export function buildScheduledPromptEmbed(prompt: PostedPromptRecord): EmbedBuilder {
-  const meta =
-    prompt.spiceTag === 'nsfw'
-      ? { color: 0xe11d48, title: `🌶️ Anonymous Question · 18+ NSFW (#${prompt.number})`, badge: '18+ / Spicy' }
-      : prompt.spiceTag === 'pg13'
-        ? { color: 0xec4899, title: `🔥 Anonymous Question · PG-13 (#${prompt.number})`, badge: 'PG-13' }
-        : { color: 0x5865f2, title: `💬 Anonymous Question (#${prompt.number})`, badge: 'General' };
-
   return new EmbedBuilder()
-    .setColor(meta.color)
-    .setTitle(meta.title)
+    .setColor(0x5865f2)
+    .setTitle(`Anonymous Question (#${prompt.number})`)
     .setDescription(`**${prompt.question}**`)
-    .setFooter({ text: `Scheduled Prompt · ${meta.badge} · Replies are anonymous` });
+    .setFooter({ text: 'Replies are anonymous' });
 }
 
 export function buildPromptActionRow(promptId: string): ActionRowBuilder<ButtonBuilder> {
