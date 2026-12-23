@@ -17,7 +17,12 @@ import {
   TextInputStyle,
 } from 'discord.js';
 import express from 'express';
-import { buildScheduledPromptEmbed, startDiscordBot } from './discordClient';
+import {
+  buildScheduledPromptEmbed,
+  hasUnresolvedEmojiShortcode,
+  resolveCustomEmojiShortcodes,
+  startDiscordBot,
+} from './discordClient';
 import {
   createHttpInteractionBridge,
   serializeDiscordPayload,
@@ -302,6 +307,17 @@ test('Discord HTTP Interactions end-to-end: PING, Confess button/modal, Reply bu
       // Guild info
       if (req.method === 'GET' && reqPath === `/v10/guilds/${TEST_GUILD_ID}`) {
         res.end(JSON.stringify({ id: TEST_GUILD_ID, name: 'Test Server', premium_tier: 0 }));
+        return;
+      }
+
+      // Guild custom emojis
+      if (req.method === 'GET' && reqPath === `/v10/guilds/${TEST_GUILD_ID}/emojis`) {
+        res.end(
+          JSON.stringify([
+            { id: '111222333444555666', name: '438340meinchambles', animated: false },
+            { id: '222333444555666777', name: 'partyblob', animated: true },
+          ]),
+        );
         return;
       }
 
@@ -1211,6 +1227,61 @@ test('Discord HTTP Interactions end-to-end: PING, Confess button/modal, Reply bu
       (r) => r.method === 'POST' && r.path === `/v10/channels/${TEST_MOD_CHANNEL_ID}/messages`,
     ).length;
     assert.equal(modLogsAfterPromptReply, modLogsBeforePromptReply + 1);
+
+    // 21. Custom server :emoji_name: shortcode resolution (static, animated, adjacent, untouched default/existing)
+    const sampleEmojis = [
+      { id: '111222333444555666', name: '438340meinchambles', animated: false },
+      { id: '222333444555666777', name: 'partyblob', animated: true },
+    ];
+    assert.equal(hasUnresolvedEmojiShortcode(':438340meinchambles:'), true);
+    assert.equal(hasUnresolvedEmojiShortcode('<:438340meinchambles:111222333444555666>'), false);
+    assert.equal(
+      resolveCustomEmojiShortcodes(
+        ':438340meinchambles::PARTYBLOB: :happy: <:438340meinchambles:111222333444555666>',
+        sampleEmojis,
+      ),
+      '<:438340meinchambles:111222333444555666><a:partyblob:222333444555666777> :happy: <:438340meinchambles:111222333444555666>',
+    );
+
+    const emojiConfSubmit = await postSignedInteraction({
+      id: 'int-emoji-conf-1',
+      type: 5,
+      token: 'tok-emoji-conf-1',
+      application_id: TEST_APP_ID,
+      guild_id: TEST_GUILD_ID,
+      channel_id: TEST_CHANNEL_ID,
+      member: { user: { id: '555000000000000002', username: 'normal_member' } },
+      data: {
+        custom_id: 'submit_confess_modal',
+        components: [
+          {
+            type: 18,
+            component: {
+              type: 4,
+              custom_id: 'confession_body',
+              value: ':438340meinchambles: :partyblob: :happy:',
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(emojiConfSubmit.status, 200);
+    const emojiConfMsg = recordedDiscordRequests.find(
+      (r) =>
+        r.method === 'POST' &&
+        r.path === `/v10/channels/${TEST_CHANNEL_ID}/messages` &&
+        String(r.body?.embeds?.[0]?.description || '').includes('111222333444555666'),
+    );
+    assert.ok(emojiConfMsg, 'Expected confession embed to resolve custom server emojis');
+    assert.equal(
+      emojiConfMsg.body.embeds[0].description,
+      '"<:438340meinchambles:111222333444555666> <a:partyblob:222333444555666777> :happy:"',
+    );
+    // Database retains the raw confession text cleanly
+    const savedEmojiConf = state.confessions.find(
+      (c) => c.content === ':438340meinchambles: :partyblob: :happy:',
+    );
+    assert.ok(savedEmojiConf?.discordMessageId, 'Expected raw confession record to retain discordMessageId');
   } finally {
     await bot.stop();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));

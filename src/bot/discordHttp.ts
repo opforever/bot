@@ -443,6 +443,27 @@ export function createRestGuild(
         return all;
       },
     },
+    emojis: {
+      cache: new RestCollection<string, { id: string; name: string; animated?: boolean }>(),
+      fetch: async () => {
+        const rawList = (await rest.get(Routes.guildEmojis(guildObj.id))) as Array<{
+          id?: string | null;
+          name?: string | null;
+          animated?: boolean | null;
+        }>;
+        const nextCache = new RestCollection<string, { id: string; name: string; animated?: boolean }>();
+        for (const em of Array.isArray(rawList) ? rawList : []) {
+          if (!em?.id || !em?.name) continue;
+          nextCache.set(em.id, {
+            id: em.id,
+            name: em.name,
+            animated: Boolean(em.animated),
+          });
+        }
+        guildObj.emojis.cache = nextCache;
+        return nextCache;
+      },
+    },
   };
 
   return guildObj;

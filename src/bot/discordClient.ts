@@ -650,6 +650,44 @@ async function sendChannelMessageWithMedia<T>(
   }
 }
 
+export interface GuildCustomEmojiInfo {
+  id: string;
+  name: string;
+  animated?: boolean;
+}
+
+const EXISTING_CUSTOM_EMOJI_RE = /<a?:[A-Za-z0-9_~]+:\d{15,22}>/g;
+const EMOJI_TOKEN_OR_SHORTCODE_RE = /<a?:[A-Za-z0-9_~]+:\d{15,22}>|:([A-Za-z0-9_~]{2,32}):/g;
+const UNRESOLVED_SHORTCODE_RE = /:[A-Za-z0-9_~]{2,32}:/;
+
+export function hasUnresolvedEmojiShortcode(text: string): boolean {
+  if (!text || !text.includes(':')) return false;
+  return UNRESOLVED_SHORTCODE_RE.test(text.replace(EXISTING_CUSTOM_EMOJI_RE, ''));
+}
+
+export function resolveCustomEmojiShortcodes(
+  text: string,
+  emojis: GuildCustomEmojiInfo[],
+): string {
+  if (!text || !text.includes(':') || emojis.length === 0) return text;
+  const byExact = new Map<string, GuildCustomEmojiInfo>();
+  const byLower = new Map<string, GuildCustomEmojiInfo>();
+  for (const em of emojis) {
+    if (!em?.id || !em?.name) continue;
+    if (!byExact.has(em.name)) byExact.set(em.name, em);
+    const lower = em.name.toLowerCase();
+    if (!byLower.has(lower)) byLower.set(lower, em);
+  }
+  if (byExact.size === 0) return text;
+
+  return text.replace(EMOJI_TOKEN_OR_SHORTCODE_RE, (fullMatch, shortcodeName?: string) => {
+    if (!shortcodeName) return fullMatch;
+    const match = byExact.get(shortcodeName) || byLower.get(shortcodeName.toLowerCase());
+    if (!match) return fullMatch;
+    return match.animated ? `<a:${match.name}:${match.id}>` : `<:${match.name}:${match.id}>`;
+  });
+}
+
 export function buildPublicConfessionPayload(
   confession: Confession,
   footerText: string,
@@ -1271,7 +1309,94 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
   const processedInteractions = new Set<string>();
   const channelLocks = new Map<string, Promise<unknown>>();
   const restGuildCache = new Map<string, RestGuildWrapper>();
+  const guildEmojisCache = new Map<string, { emojis: GuildCustomEmojiInfo[]; fetchedAtMs: number }>();
   const activeBackgroundTasks = new Set<Promise<unknown>>();
+
+  const GUILD_EMOJIS_TTL_MS = 5 * 60 * 1000;
+  const GUILD_EMOJIS_MISS_REFRESH_MS = 15 * 1000;
+
+  async function fetchGuildCustomEmojis(guild: any, forceRefresh = false): Promise<GuildCustomEmojiInfo[]> {
+    const guildId = String(guild?.id || '');
+    if (!guildId) return [];
+    const now = Date.now();
+    const cached = guildEmojisCache.get(guildId);
+    if (cached && !forceRefresh && now - cached.fetchedAtMs < GUILD_EMOJIS_TTL_MS) {
+      return cached.emojis;
+    }
+    const extractFromCollection = (col: any): GuildCustomEmojiInfo[] => {
+      if (!col || typeof col.values !== 'function') return [];
+      const list: GuildCustomEmojiInfo[] = [];
+      for (const em of col.values()) {
+        if (em?.id && em?.name) {
+          list.push({
+            id: String(em.id),
+            name: String(em.name),
+            animated: Boolean(em.animated),
+          });
+        }
+      }
+      return list;
+    };
+
+    try {
+      if (typeof guild?.emojis?.fetch === 'function') {
+        const fetched = await guild.emojis.fetch();
+        const emojis = extractFromCollection(fetched);
+        guildEmojisCache.set(guildId, { emojis, fetchedAtMs: now });
+        return emojis;
+      }
+    } catch {
+      // Fallback to cache if Discord REST emoji lookup fails transiently
+    }
+    const fallback = extractFromCollection(guild?.emojis?.cache);
+    if (fallback.length > 0) {
+      guildEmojisCache.set(guildId, { emojis: fallback, fetchedAtMs: now });
+      return fallback;
+    }
+    return cached?.emojis || [];
+  }
+
+  async function resolveTextWithGuildEmojis(text: string, guild: any): Promise<string> {
+    if (!guild || !hasUnresolvedEmojiShortcode(text)) return text;
+    let emojis = await fetchGuildCustomEmojis(guild, false);
+    let resolved = resolveCustomEmojiShortcodes(text, emojis);
+    // If an unresolved :shortcode: remains and cache is older than 15s, refresh once for newly added emojis
+    if (hasUnresolvedEmojiShortcode(resolved)) {
+      const cached = guildEmojisCache.get(String(guild?.id || ''));
+      if (!cached || Date.now() - cached.fetchedAtMs >= GUILD_EMOJIS_MISS_REFRESH_MS) {
+        emojis = await fetchGuildCustomEmojis(guild, true);
+        resolved = resolveCustomEmojiShortcodes(text, emojis);
+      }
+    }
+    return resolved;
+  }
+
+  async function resolvePollEmojis(poll: Poll, guild: any): Promise<Poll> {
+    if (!guild) return poll;
+    const needsLookup =
+      hasUnresolvedEmojiShortcode(poll.question) ||
+      poll.options.some((opt) => hasUnresolvedEmojiShortcode(opt.label));
+    if (!needsLookup) return poll;
+    const joined = [poll.question, ...poll.options.map((o) => o.label)].join('\n');
+    let emojis = await fetchGuildCustomEmojis(guild, false);
+    let testResolved = resolveCustomEmojiShortcodes(joined, emojis);
+    if (hasUnresolvedEmojiShortcode(testResolved)) {
+      const cached = guildEmojisCache.get(String(guild?.id || ''));
+      if (!cached || Date.now() - cached.fetchedAtMs >= GUILD_EMOJIS_MISS_REFRESH_MS) {
+        emojis = await fetchGuildCustomEmojis(guild, true);
+        testResolved = resolveCustomEmojiShortcodes(joined, emojis);
+      }
+    }
+    if (testResolved === joined || emojis.length === 0) return poll;
+    return {
+      ...poll,
+      question: resolveCustomEmojiShortcodes(poll.question, emojis),
+      options: poll.options.map((opt) => ({
+        ...opt,
+        label: resolveCustomEmojiShortcodes(opt.label, emojis),
+      })),
+    };
+  }
 
   const pendingPollDrafts = {
     get: (id: string): PendingPollDraft | undefined => {
@@ -1990,8 +2115,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
 
       return await withChannelLock(targetChannel.id, async () => {
         const maxUploadBytes = getGuildMaxUploadBytes(guild);
+        const resolvedContent = await resolveTextWithGuildEmojis(confession.content, guild);
         const publicPayload = buildPublicConfessionPayload(
-          confession,
+          resolvedContent === confession.content ? confession : { ...confession, content: resolvedContent },
           guildSettings.footerText,
           sizeBytes,
           maxUploadBytes,
@@ -2037,7 +2163,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       const targetChannel = await resolveGuildTextChannel(guild, discordChannelId, poll.channelName);
       if (!targetChannel) return {};
       const maxUploadBytes = getGuildMaxUploadBytes(guild);
-      const pollPayload = buildPublicPollPayload(poll, sizeBytes, maxUploadBytes);
+      const embedPoll = await resolvePollEmojis(poll, guild);
+      const pollPayload = buildPublicPollPayload(embedPoll, sizeBytes, maxUploadBytes);
       const sent = await sendChannelMessageWithMedia<{ id: string }>(
         (msgPayload) => targetChannel.send(msgPayload),
         {
@@ -2264,12 +2391,13 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       );
       if (!ch) continue;
 
+      const embedPoll = await resolvePollEmojis(effectivePoll, guild);
       if (effectivePoll.discordMessageId) {
         const msg = await ch.messages.fetch(effectivePoll.discordMessageId).catch(() => null);
         if (msg) {
           await msg
             .edit({
-              embeds: [buildPublicPollEmbed(effectivePoll)],
+              embeds: [buildPublicPollEmbed(embedPoll)],
               components: buildPollButtons(effectivePoll),
             })
             .catch(() => undefined);
@@ -2282,7 +2410,7 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
       }
 
       const sendPayload: Record<string, any> = {
-        embeds: [buildPollResultsEmbed(effectivePoll)],
+        embeds: [buildPollResultsEmbed(embedPoll)],
         allowedMentions: { repliedUser: false },
         ...(effectivePoll.discordMessageId
           ? {
@@ -2652,7 +2780,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
         const col = res.data.embedColor
           ? Number.parseInt(res.data.embedColor.replace('#', ''), 16)
           : 0x5865f2;
-        const replyBodyDisplay = message.trim() ? `"${message.trim()}"` : '*Anonymous media reply*';
+        const resolvedReplyText = await resolveTextWithGuildEmojis(message.trim(), interaction.guild);
+        const replyBodyDisplay = resolvedReplyText ? `"${resolvedReplyText}"` : '*Anonymous media reply*';
         const replyEmbed = new EmbedBuilder()
           .setColor(Number.isNaN(col) ? 0x5865f2 : col)
           .setTitle(`Anonymous Reply to #${confNum}`)
@@ -4150,8 +4279,9 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
             callbacks.setState(res.state);
           }
           if (res.ok && res.data) {
+            const embedPoll = await resolvePollEmojis(res.data, interaction.guild);
             await interaction.update({
-              embeds: [buildPublicPollEmbed(res.data)],
+              embeds: [buildPublicPollEmbed(embedPoll)],
               components: buildPollButtons(res.data),
             });
           } else {
@@ -4540,7 +4670,8 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
               const col = res.data.embedColor
                 ? Number.parseInt(res.data.embedColor.replace('#', ''), 16)
                 : 0x5865f2;
-              const replyBodyDisplay = body.trim() ? `"${body.trim()}"` : '*Anonymous media reply*';
+              const resolvedReplyText = await resolveTextWithGuildEmojis(body.trim(), interaction.guild);
+              const replyBodyDisplay = resolvedReplyText ? `"${resolvedReplyText}"` : '*Anonymous media reply*';
               const replyEmbed = new EmbedBuilder()
                 .setColor(Number.isNaN(col) ? 0x5865f2 : col)
                 .setTitle(`Anonymous Reply to #${targetConf.number}`)
@@ -4691,10 +4822,11 @@ export async function startDiscordBot(callbacks: DiscordBridgeCallbacks): Promis
                   const col = reply.embedColor
                     ? Number.parseInt(reply.embedColor.replace('#', ''), 16)
                     : 0x5865f2;
+                  const resolvedPromptReplyText = await resolveTextWithGuildEmojis(body.trim(), interaction.guild);
                   const replyEmbed = new EmbedBuilder()
                     .setColor(Number.isNaN(col) ? 0x5865f2 : col)
                     .setTitle(`Anonymous Reply to Question #${prompt.number}`)
-                    .setDescription(body.trim() ? `"${body.trim()}"` : '*Anonymous media reply*');
+                    .setDescription(resolvedPromptReplyText ? `"${resolvedPromptReplyText}"` : '*Anonymous media reply*');
                   const maxUploadBytes = getGuildMaxUploadBytes(interaction.guild);
                   const replyMedia = prepareMediaForEmbed(replyEmbed, {
                     url: reply.imageUrl,
